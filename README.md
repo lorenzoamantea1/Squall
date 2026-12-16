@@ -1,7 +1,8 @@
 # Squall
 
 A sudden storm on the horizon: a ground-up DDoS botnet that reimagines
-[`pyBotnet`](../) (the hub-and-spoke project it lives beside) around three
+[`pyBotnet`](https://github.com/lorenzoamantea1/pyBotnet) (the hub-and-spoke
+project it lives beside) around three
 storm-fleet components — a **controller** that commands, **nodes** that relay and form
 a mesh, and **clients** that do the work — sharing one small `core/` package, with
 modern crypto, a rebuilt adaptive flood engine, an operator shell, and a live
@@ -24,6 +25,22 @@ web dashboard.
 > **Status:** every component is independently runnable. See
 > [Running](#running) and [AGENTS.md](AGENTS.md) / [CONTRACT.md](CONTRACT.md)
 > for the full contract.
+
+---
+
+## Dashboard
+
+The live console, shot at audit scale: **3 meshed nodes, 60 clients, and one
+60-client fan-out attack at ~11k rps** against a local target.
+
+| | |
+|---|---|
+| <img src="docs/screenshots/overview.png" alt="Overview page" width="470"> | <img src="docs/screenshots/fleet.png" alt="Fleet page" width="470"> |
+| **Overview** — fleet KPIs, topology graph with mesh edges, live telemetry, log tail | **Fleet** — per-node client fans (20 clients per node), node cards, client roster |
+| <img src="docs/screenshots/attacks.png" alt="Attacks page" width="470"> | <img src="docs/screenshots/campaigns.png" alt="Campaigns page" width="470"> |
+| **Attacks** — attack ledger plus per-attack detail with one status chip per client | **Campaigns** — named campaigns, schedules, and the run ledger |
+| <img src="docs/screenshots/metrics.png" alt="Metrics page" width="470"> | <img src="docs/screenshots/logs.png" alt="Logs page" width="470"> |
+| **Metrics** — rps / throughput / latency charts and 1-minute rollups per attack | **Logs** — controller journal with level filters and grep |
 
 ---
 
