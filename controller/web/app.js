@@ -1181,6 +1181,33 @@ function core() {
       }
       return;
     }
+    // ledger clears: finished attacks in memory, run history in SQLite
+    if (t.hasAttribute && t.hasAttribute("data-clear-attacks")) {
+      try {
+        const data = await fetch(apiUrl("/api/attacks/clear"),
+          { method: "POST" }).then((r) => r.json());
+        if (data.error) toast(data.error, true);
+        else toast(`${data.cleared} attack(s) cleared`);
+      } catch (err) {
+        toast(String(err), true);
+      }
+      return;
+    }
+    if (t.hasAttribute && t.hasAttribute("data-clear-runs")) {
+      if (!window.confirm("clear the attack run history?")) return;
+      try {
+        const data = await fetch(apiUrl("/api/runs/clear"),
+          { method: "POST" }).then((r) => r.json());
+        if (data.error) toast(data.error, true);
+        else {
+          toast(`${data.cleared} run(s) cleared`);
+          refreshCampaignsRuns();
+        }
+      } catch (err) {
+        toast(String(err), true);
+      }
+      return;
+    }
     if (t.hasAttribute && t.hasAttribute("data-clear-logs")) {
       try {
         await fetch(apiUrl("/api/logs/clear"), { method: "POST" });

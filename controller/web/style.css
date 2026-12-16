@@ -682,6 +682,9 @@ button.mini-stop:hover { border-color: var(--err); color: var(--err); }
 button.mini-run:hover { border-color: var(--acc); color: var(--acc); }
 button.mini-del:hover { border-color: var(--err); color: var(--err); }
 .box-head button.mini { margin-left: auto; }
+/* a second mini button (e.g. clear next to stop all) hugs the first
+   instead of splitting the free space with its own auto margin */
+.box-head button.mini:not(:first-of-type) { margin-left: 0; }
 button.mini:disabled { opacity: 0.45; cursor: default; }
 button.mini:focus-visible { outline: 1px solid var(--ink-3); outline-offset: 1px; }
 

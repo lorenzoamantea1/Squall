@@ -57,6 +57,8 @@ Squall controller commands
              [rate=0]                start an attack (returns at once)   (operator)
   attack stop <attack_id>            stop an attack                     (operator)
   attack list                        list attacks                       (viewer)
+  attack clear                       drop finished attacks from the
+                                     ledger                        (operator)
   campaign create <name> [--attacks "client method url [dur] [conc] [rate]";...]
              [--schedule once|interval:N|cron:HH:MM]                    (admin)
   campaign run <name>                fire a campaign now                (operator)
@@ -64,6 +66,8 @@ Squall controller commands
   campaign stop <name>               disable a campaign schedule        (admin)
   campaign enable|disable <name>     re-arm / disarm the schedule        (admin)
   campaign delete <name>             drop a campaign + its run history   (admin)
+  campaign clear [name]              drop run history (all, or one
+                                     campaign)                     (admin)
   bench [url] [duration=10]          quick benchmark attack             (operator)
   metrics [attack_id]                latest metrics snapshot            (viewer)
   stopall                            stop every running attack           (operator)
@@ -96,7 +100,8 @@ _GATING = {
 }
 _CAMPAIGN_GATING = {"create": "admin", "stop": "admin",
                     "delete": "admin", "enable": "admin",
-                    "disable": "admin", "run": "operator", "list": "viewer"}
+                    "disable": "admin", "run": "operator", "list": "viewer",
+                    "clear": "admin"}
 
 
 # --------------------------------------------------------------------------- #
@@ -273,12 +278,14 @@ class CommandProcessor:
         """Attacks: ``attack start <client|all> <method> <url>
         [duration=30] [concurrency=100] [rate=0]`` (returns immediately —
         watch ``attack list`` / the dashboard), ``attack stop <id>``,
-        ``attack list``."""
+        ``attack list``, ``attack clear`` (drop finished ledger rows)."""
         if not args:
             return "usage: attack start <client|all> <method> <url> " \
-                   "[duration=30] [concurrency=100] [rate=0] | stop <id> | list"
+                   "[duration=30] [concurrency=100] [rate=0] | stop <id> " \
+                   "| list | clear"
         sub = args[0].lower()
-        err = self._require("operator" if sub in ("start", "stop") else "viewer")
+        err = self._require(
+            "operator" if sub in ("start", "stop", "clear") else "viewer")
         if err:
             return err
         if sub == "start":
@@ -287,6 +294,12 @@ class CommandProcessor:
             return self._attack_stop(args[1:])
         if sub == "list":
             return self._attack_list(args[1:])
+        if sub == "clear":
+            n = self.controller.clear_attacks()
+            if n:
+                return (f"cleared {n} finished attack(s) from the ledger "
+                        "(running kept)")
+            return "(no finished attacks to clear)"
         return f"error: unknown attack subcommand {sub!r}"
 
     def _parse_attack_args(self, args: list[str]) -> dict:
@@ -353,13 +366,22 @@ class CommandProcessor:
     def _cmd_campaign(self, args: list[str]) -> str:
         """Campaigns: ``create`` (plan + schedule), ``run`` (fire now),
         ``list``, ``stop`` (disable), ``enable``/``disable`` (re-arm the
-        schedule), ``delete`` (drop plan + run history)."""
+        schedule), ``delete`` (drop plan + run history), ``clear`` (drop
+        run history, all or one campaign)."""
         if not args:
-            return "usage: campaign create|run|list|stop|enable|disable|delete …"
+            return ("usage: campaign create|run|list|stop|enable|disable"
+                    "|delete|clear …")
         sub = args[0].lower()
         err = self._require(_CAMPAIGN_GATING.get(sub, "operator"))
         if err:
             return err
+        if sub == "clear":
+            name = args[1] if len(args) > 1 else None
+            n = self.store.clear_runs(name)
+            scope = f"campaign {name!r}" if name else "all campaigns"
+            if n:
+                return f"cleared {n} run(s) — {scope}"
+            return f"no run history to clear — {scope}"
         if sub == "create":
             return self._campaign_create(args[1:])
         if sub == "run":

@@ -110,9 +110,9 @@ class _StormCompleter:
         # subcommand word (e.g. attack start|stop|list)
         arg_index = len(tokens) - (0 if ends_space else 1)
         if cmd in ("attack", "campaign") and arg_index == 1:
-            subs = (["start", "stop", "list"] if cmd == "attack"
+            subs = (["start", "stop", "list", "clear"] if cmd == "attack"
                     else ["create", "run", "list", "stop", "delete",
-                          "enable", "disable"])
+                          "enable", "disable", "clear"])
             cur = "" if ends_space else tokens[-1]
             for s in subs:
                 if s.startswith(cur.lower()) and s != cur.lower():

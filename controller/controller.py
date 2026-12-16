@@ -881,6 +881,27 @@ class Controller:
             )
             return [dict(a) for a in out]
 
+    def clear_attacks(self, keep_running: bool = True) -> int:
+        """Drop attacks from the in-memory ledger — finished ones by
+        default — so the console's attack ledger stays readable during a
+        long campaign. Returns how many were cleared."""
+        with self._lock:
+            drop = [aid for aid, a in self._attacks.items()
+                    if not (keep_running and a.get("status") == "running")]
+            drop_set = set(drop)
+            for aid in drop:
+                self._attacks.pop(aid, None)
+                self._merged.pop(aid, None)
+            self._metrics = {k: v for k, v in self._metrics.items()
+                             if k[0] not in drop_set}
+            self._client_last_seen = {
+                k: v for k, v in self._client_last_seen.items()
+                if k[0] not in drop_set
+            }
+        if drop:
+            self._emit("attacks", self.attacks())
+        return len(drop)
+
     def _prune_attacks(self) -> None:
         """Keep the ledger bounded: newest ATTACK_KEEP attacks only."""
         keep = set(list(self._attack_order)[-ATTACK_KEEP:])

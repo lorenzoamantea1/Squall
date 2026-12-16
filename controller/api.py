@@ -80,6 +80,16 @@ def create_app(controller, store, campaigns, config: dict):
                                     status_code=401)
         return await call_next(request)
 
+    @app.middleware("http")
+    async def _no_cache_assets(request: Request, call_next):
+        """The console is a dev tool, not a CDN: always revalidate html/css/js
+        so a controller restart with new assets is visible on reload."""
+        resp = await call_next(request)
+        path = request.url.path
+        if path in ("/", "/index.html") or path.endswith((".css", ".js")):
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
     # -- pages + static ------------------------------------------------------ #
     @app.get("/")
     def index():
@@ -275,6 +285,24 @@ def create_app(controller, store, campaigns, config: dict):
     @app.post("/api/attacks/stop-all")
     def api_attacks_stop_all():
         return {"stopped": controller.stop_all()}
+
+    @app.post("/api/attacks/clear")
+    async def api_attacks_clear(request: Request):
+        try:
+            body = await _json_body(request)
+        except ValueError:
+            body = {}
+        keep = bool(body.get("keep_running", True))
+        return {"cleared": controller.clear_attacks(keep_running=keep)}
+
+    @app.post("/api/runs/clear")
+    async def api_runs_clear(request: Request):
+        try:
+            body = await _json_body(request)
+        except ValueError:
+            body = {}
+        name = body.get("campaign") or None
+        return {"cleared": store.clear_runs(name)}
 
     @app.post("/api/attacks/stop")
     async def api_attack_stop(request: Request):

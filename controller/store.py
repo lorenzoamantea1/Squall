@@ -178,6 +178,16 @@ class Store:
             (limit,),
         )
 
+    def clear_runs(self, campaign: Optional[str] = None) -> int:
+        """Delete run history — all of it, or one campaign's. Returns the
+        number of rows removed."""
+        if campaign:
+            cur = self._exec("DELETE FROM attack_runs WHERE campaign = ?",
+                             (campaign,))
+        else:
+            cur = self._exec("DELETE FROM attack_runs")
+        return cur.rowcount
+
     # -- campaigns ------------------------------------------------------------ #
     def upsert_campaign(self, name: str, plan: list[dict], schedule: dict,
                         *, enabled: bool = True,

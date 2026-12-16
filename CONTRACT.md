@@ -258,16 +258,17 @@ wants to rebalance.
 - `shell.py` + `commands.py`: **prompt_toolkit** shell — dynamic completions
   (node/client ids, methods, campaign names, paths), history, styled prompt,
   live status. Commands: `connect`, `topology`, `clients`, `nodes`, `nodes
-  mesh`, `attack start|stop|list`, `campaign create|run|list|stop|delete|
-  enable|disable`, `bench`, `metrics`, `stopall`, `status`, `trust`, `log`,
-  `role`, `help`, `quit`. **Roles** (not root/non-root):
+  mesh`, `attack start|stop|list|clear`, `campaign create|run|list|stop|
+  delete|enable|disable|clear`, `bench`, `metrics`, `stopall`, `status`,
+  `trust`, `log`, `role`, `help`, `quit`. **Roles** (not root/non-root):
   `viewer` < `operator` < `admin` (gated per command; default role from
   `controller.toml`, override `--role`).
 - `api.py`: **FastAPI + uvicorn** dashboard — `GET /` (serves `controller/web/`),
   `GET /events` (SSE: topology + metrics deltas + log lines),
   `GET /api/topology|clients|nodes|methods|attacks|campaigns|runs|logs|rollups`,
-  `POST /api/attacks/start|stop|stop-all`, `POST /api/campaigns` (create) plus
-  `/api/campaigns/run|stop|toggle|delete`, `POST /api/logs/clear`,
+  `POST /api/attacks/start|stop|stop-all|clear`, `POST /api/runs/clear`
+  (optional `{"campaign": name}` scopes it), `POST /api/campaigns` (create)
+  plus `/api/campaigns/run|stop|toggle|delete`, `POST /api/logs/clear`,
   `GET /api/metrics`, `GET /metrics` (Prometheus text). Frontend = vanilla JS
   + Canvas/SVG (no CDN, no build): a hash-routed
   console with six pages — `#/overview` (KPI strip + state/command/telemetry
