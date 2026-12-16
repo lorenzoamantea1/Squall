@@ -1,12 +1,11 @@
-"""Bench target — a tiny HTTP server for the flood engines to hammer.
+"""Test target — a tiny HTTP server for the flood engines to hammer.
 
 Speaks three protocols on one port (stdlib + ``h2`` only):
 
 * **HTTP/1.1** — GET/HEAD/POST/PUT/DELETE via :mod:`http.server`.
 * **HTTP/2**   — a connection whose first bytes are the h2 preface
-  (``PRI * HTTP/2.0``) is served by an :mod:`h2` state machine: the bench
-  target's H2 leg multiplexes real streams over it, and the H2RapidReset
-  baseline gets its instant-RST streams.
+  (``PRI * HTTP/2.0``) is served by an :mod:`h2` state machine: real
+  multiplexed streams, or instant-RST reset streams, per client.
 * **WebSocket** — ``GET /ws`` with an ``Upgrade: websocket`` header answers
   101 and echoes every frame back until close.
 
@@ -14,8 +13,8 @@ Two entry points:
 
 * ``await start_local(host)``  — in-process handle (``.http_url`` +
   ``await .shutdown()``) for the test harnesses.
-* ``python3 bench/target.py --port 8765``  — foreground server (the
-  integration harness and ``bench/bench.py`` both hit it).
+* ``python3 tests/target.py --port 8765``  — foreground server (the
+  integration harness and the test workers both hit it).
 
 Responses are a fixed short body so the measured latency is
 connection/scheduler cost, not payload cost.
@@ -257,12 +256,12 @@ async def start_local(host: str = "127.0.0.1",
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="bench target HTTP server")
+    ap = argparse.ArgumentParser(description="test target HTTP server")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args()
     httpd = _serve(args.host, args.port)
-    print(f"bench target listening on {args.host}:{httpd.server_address[1]}",
+    print(f"test target listening on {args.host}:{httpd.server_address[1]}",
           flush=True)
     try:
         httpd.serve_forever()

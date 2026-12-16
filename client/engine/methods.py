@@ -745,7 +745,7 @@ def _register_tcp_methods() -> None:
             if hold > 0:
                 # sub-ms connect/close churn trips a ~1 s SYN-retransmit
                 # wave on this box that swamps the tail stats; holding a
-                # few ms collapses it (bench --hold-ms).
+                # few ms collapses it (--hold-ms).
                 await asyncio.sleep(hold / 1000.0)
             writer.close()
             await writer.wait_closed()

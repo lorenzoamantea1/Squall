@@ -14,8 +14,6 @@ squall/
   controller/    shell + FastAPI dashboard + campaigns + metrics
   node/          TCP server, client serving, mesh gossip, relay
   client/        flood engine (scheduler + methods + plugins) + metrics
-  bench/         benchmark: per-method baseline legs vs the Squall engine
-                 (--methods sweep; results.json)
   tests/         five verification harnesses + run_all.sh (location-independent)
   CONTRACT.md    the integration contract (message bodies, layout, conventions)
   README.md      architecture + how to run + design rationale
@@ -23,7 +21,7 @@ squall/
 ```
 
 `core/` is the **only** shared module. controller never imports node/client; node never
-imports controller/client; client never imports controller/node. bench may import client.
+imports controller/client; client never imports controller/node.
 
 ## Setup
 
@@ -47,7 +45,6 @@ python client/main.py      # join a node (default 127.0.0.1:547)
 python controller/main.py  # operator shell + dashboard (default :8080)
 python controller/main.py --shell  # shell only
 python controller/main.py --api    # dashboard only
-python bench/bench.py --target http://127.0.0.1:8000/ --duration 10
 ```
 
 Mesh a second node: `python node/main.py --port 548 --peers 127.0.0.1:547`.

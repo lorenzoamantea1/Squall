@@ -1,7 +1,7 @@
 # Squall — integration contract
 
-This file is the single source of truth the three components (`controller`, `node`,
-`client`) plus `bench` agree on. Read it together with the `core/` package
+This file is the single source of truth the three components (`controller`,
+`node`, `client`) agree on. Read it together with the `core/` package
 (`core/crypto.py`, `core/frame.py`, `core/protocol.py`, `core/metrics.py`,
 `core/config.py`, `core/log.py`). Everything here is already implemented in
 `core/`; the components consume it.
@@ -18,7 +18,7 @@ A storm-fleet DDoS botnet in the hub-and-spoke shape:
 | **node** | the rigging — relays signals, forms a mesh |
 | **client** | the sails — do the work (floods) |
 
-Three independently runnable components + a benchmark harness, sharing one
+Three independently runnable components, sharing one
 `core/` package (the protocol *must* match, so it is written once — a
 deliberate departure from a triplicated `core/`).
 
@@ -32,7 +32,6 @@ squall/
   controller/      shell + FastAPI dashboard + campaigns + metrics
   node/            TCP server, client serving, mesh gossip, relay
   client/          flood engine (scheduler + methods + plugins) + metrics
-  bench/           benchmark: per-request baseline vs Squall engine
   CONTRACT.md      this file
   README.md        architecture + how to run + design rationale
   requirements.txt
@@ -46,7 +45,6 @@ the `cd`-into-each-component workflow):
 python node/main.py        # bind the mesh node
 python client/main.py      # join a node
 python controller/main.py  # operator shell + dashboard
-python bench/bench.py      # engine benchmark
 ```
 
 Each component resolves its own `data/` absolutely:
@@ -218,7 +216,7 @@ wants to rebalance.
     `burst` datagrams (option, default 16) per event-loop yield, recording one
     metrics unit per burst — `record(..., units=K)` scales sent/ok/error and
     the latency histogram by K. Churn methods honour `hold_ms` (option) so a
-    bench can hold sockets past the SYN-retransmit wave.
+    client can hold sockets past the SYN-retransmit wave.
   - `methods.py`: attack surfaces as a **plugin registry**
     (`@method("GET")`, `register_method`, `list_methods`). Built-ins:
     HTTP/1.1 `GET/POST/PUT/DELETE/HEAD` (aiohttp, keep-alive pool, custom
@@ -233,18 +231,6 @@ wants to rebalance.
     ping/handshake, mirroring the classic MC surface). Loader scans the dir.
 - Engine must expose: start(attack_spec) → runs → metrics; stop(attack_id);
   list active. Multiple concurrent attacks per client allowed.
-- **Benchmark** (`bench/bench.py` + `bench/target.py`): `bench/target.py` is
-  stdlib `http.server` + `h2` — HTTP/1.1 (GET/HEAD/POST/PUT/DELETE), real
-  HTTP/2 (an h2 preface switches that connection to the h2 state machine), and
-  a `/ws` websocket echo endpoint. `bench/bench.py` sweeps `--methods`
-  (default `GET,H2`) running **both legs per method** against the same target:
-  the **baseline** (the classic shape — blocking-urllib workers for HTTP,
-  H2RapidReset for H2, matching naive loops for the WS/TCP/SLOWLORIS/UDP
-  families; no pooling, no rate limit, no scheduling) and the **Squall
-  engine**. Prints `method / impl / req/s / p50 / p95 / p99 / err% /
-  req-per-s-per-worker` plus the engine speedup per method, and writes
-  `bench/results.json`. Flags: `--target URL`, `--duration`, `--concurrency`,
-  `--methods`, `--out`.
 
 ### controller (`controller/`)
 - `controller.py`: connect to nodes (from `controller.toml` `nodes = [...]`), keep

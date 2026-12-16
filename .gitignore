@@ -1,6 +1,5 @@
 # Squall runtime state — auto-created on first run, safe to ignore.
 data/
-bench/results.json
 __pycache__/
 *.pyc
 *.key

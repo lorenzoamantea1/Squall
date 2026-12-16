@@ -2,7 +2,7 @@
 """Fake-node integration test for client/worker.py.
 
 Node side: blocking-socket fake speaking the protocol on 9911 (+9912 for
-the REDIRECT leg). Client side: real ClientWorker + Engine + local bench target.
+the REDIRECT leg). Client side: real ClientWorker + Engine + local test target.
 
 Phases exercised:
   1. handshake + first frame COMMAND{kind: register}
@@ -23,7 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import core
 from core import MsgType, body_of, envelope, get_logger, mtype
 
-from bench.target import start_local
+from tests.target import start_local
 from client.engine.scheduler import Engine
 from client.plugins import load_plugins
 from client.worker import ClientWorker

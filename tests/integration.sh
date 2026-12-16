@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Squall end-to-end integration test: bench target + node + client + controller(--api).
+# Squall end-to-end integration test: test target + node + client + controller(--api).
 #
 # Run:  bash squall/tests/integration.sh   (or via squall/tests/run_all.sh)
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,7 +18,7 @@ fi
 cleanup() { kill $TGT $NODE $CLIENT $CONTROLLER 2>/dev/null; wait 2>/dev/null; }
 trap cleanup EXIT
 
-python3 bench/target.py --port 8765      > /tmp/it_tgt.log  2>&1 & TGT=$!
+python3 tests/target.py --port 8765      > /tmp/it_tgt.log  2>&1 & TGT=$!
 python3 node/main.py   --host 127.0.0.1 --port 8557 > /tmp/it_node.log 2>&1 & NODE=$!
 sleep 2
 python3 client/main.py --node 127.0.0.1:8557       > /tmp/it_client.log 2>&1 & CLIENT=$!
