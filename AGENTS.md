@@ -122,8 +122,10 @@ reconnect), `ROSTER` (node→controller client list), `COMMAND` (controller→no
   (auto-create); trust via `core.TrustStore`.
 - No `input()` in library code (the shell owns stdin). Graceful SIGINT/SIGTERM.
 - scapy may need root for raw sockets — degrade gracefully.
-- Tests live in `tests/` (five harnesses + `run_all.sh`, location-independent);
-  CI (`.github/workflows/tests.yml`) runs the suite on push/PR. No formatter
-  config.
-- `.gitignore` excludes `__pycache__/`, `*.pyc`, `*.key`, `data/`.
+- Tests live in `tests/` (five harnesses + `run_all.sh`, location-independent)
+  and are **local-only** — gitignored, so the published repo ships without
+  them; run `bash tests/run_all.sh` from a checkout that has them. No
+  formatter config.
+- `.gitignore` excludes `__pycache__/`, `*.pyc`, `*.key`, `data/`, plus the
+  local-only `tests/` and `.github/`.
 - License: GPL v3.
