@@ -3,4 +3,5 @@ data/
 bench/results.json
 __pycache__/
 *.pyc
-*.key.screenshot.png
+*.key
+.screenshot.png
