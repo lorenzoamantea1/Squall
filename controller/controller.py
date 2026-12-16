@@ -89,6 +89,13 @@ def _merge_attack_results(prev: dict, cur: dict,
     return out
 
 
+def _join_errors(errs: dict) -> str:
+    """One readable line summarising per-client error reasons."""
+    if errs:
+        return "; ".join(f"{c}: {w}" for c, w in errs.items())
+    return "attack failed"
+
+
 class ControllerError(Exception):
     pass
 
@@ -305,6 +312,9 @@ class Controller:
                             (aid, cid), att.get("started", 0.0))
                         if now - seen > STALE_ATTACK_S:
                             per[cid] = "lost"
+                            att.setdefault("client_errors", {})[cid] = (
+                                f"no metrics for {STALE_ATTACK_S:.0f}s "
+                                "(node link lost mid-attack)")
                     if any(s == "running" for s in per.values()):
                         continue
                     att["status"] = "lost"
@@ -500,6 +510,15 @@ class Controller:
                                next(iter(per), ""))
                 if cid:
                     per[cid] = body.get("status", "ok")
+                    why = body.get("error") or ""
+                    if not why and per[cid] == "error":
+                        r0 = body.get("result") or {}
+                        why = (f"{r0.get('error', 0)} errors / "
+                               f"{r0.get('timeout', 0)} timeouts, "
+                               f"{r0.get('ok', 0)} ok"
+                               if r0 else "no successful requests")
+                    if why:
+                        att.setdefault("client_errors", {})[cid] = why
                 att["ended"] = time.time()
                 result = body.get("result") or {}
                 if isinstance(result, dict):
@@ -513,6 +532,8 @@ class Controller:
                     att["status"] = "running"   # fan-out: others still running
                 elif any(s == "error" for s in per.values()):
                     att["status"] = "error"      # one bad participant wins
+                    if not att.get("error"):
+                        att["error"] = _join_errors(att.get("client_errors"))
                 elif any(s == "stopped" for s in per.values()):
                     att["status"] = "stopped"
                 else:
@@ -568,6 +589,7 @@ class Controller:
                     "status": "running",
                     "ended": None,
                     "per_client": {cid: "running"} if cid else {},
+                    "client_errors": {},
                 }
                 self._attack_order.append(snap.attack_id)
                 self._prune_attacks()
@@ -699,6 +721,7 @@ class Controller:
                     "status": "running",
                     "ended": None,
                     "per_client": {t: "running" for t in targets},
+                    "client_errors": {},
                 }
                 self._attack_order.append(aid)
                 self._prune_attacks()
@@ -754,6 +777,8 @@ class Controller:
                         att = self._attacks.get(aid)
                         if att is not None:
                             att.setdefault("per_client", {})[t] = "unreachable"
+                            att.setdefault("client_errors", {})[t] = (
+                                str(exc) or "unreachable")
                     self.log("warning", f"attack {aid} → {t}: {exc}")
             with self._lock:
                 att = self._attacks.get(aid)
@@ -763,6 +788,8 @@ class Controller:
                 if att is not None:
                     att["status"] = "error"
                     att["ended"] = time.time()
+                    if not att.get("error"):
+                        att["error"] = "no client reachable"
                 if record_run:
                     try:
                         self.store.end_run(aid, "error",

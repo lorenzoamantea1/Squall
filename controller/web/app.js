@@ -345,6 +345,18 @@ function renderClientSelect() {
   sel.value = ids.includes(current) ? current : "all";
 }
 
+// why this attack ended in a non-ok status — surfaced as hover titles
+function statusHelp(a) {
+  const errs = a.client_errors || {};
+  if (a.error) return a.error;
+  if (Object.keys(errs).length) {
+    return Object.entries(errs).map(([c, w]) => `${c}: ${w}`).join("; ");
+  }
+  if (a.status === "lost") return "node link lost mid-attack";
+  if (a.status === "unreachable") return "no live node connection";
+  return "";
+}
+
 function attackRow(a, opts = {}) {
   const { age = false, compact = false } = opts;
   const tr = el("tr", {
@@ -356,7 +368,13 @@ function attackRow(a, opts = {}) {
     title: `${a.attack_id} · ${a.method || "?"} ${a.target || ""}` +
            ` · ${fmtAge(a.started)} ago`,
   }));
-  tr.appendChild(el("td", { class: `status-${a.status}`, text: a.status }));
+  const stTd = el("td", { class: `status-${a.status}`, text: a.status });
+  const help = statusHelp(a);
+  if (help) {
+    stTd.title = help;
+    stTd.classList.add("has-help");
+  }
+  tr.appendChild(stTd);
   if (!compact) {
     tr.appendChild(el("td", { class: "mono", text: a.method || "-" }));
     tr.appendChild(el("td", { class: "cell-ell", text: a.target || "-" }));
@@ -444,8 +462,8 @@ function selectAttack(id) {
   if (state.page === "metrics") loadRollups();
 }
 
-function detailCell(k, v) {
-  return el("div", { class: "detail-cell" },
+function detailCell(k, v, cls = "") {
+  return el("div", { class: "detail-cell" + (cls ? " " + cls : "") },
     el("span", { class: "k", text: k }),
     el("span", { class: "v", text: String(v) }));
 }
@@ -466,6 +484,8 @@ function renderDetail() {
   const lat = snap.latency || {};
   const grid = el("div", { class: "detail-grid" });
   grid.appendChild(detailCell("status", a.status));
+  const aErr = statusHelp(a);
+  if (aErr) grid.appendChild(detailCell("error", aErr, "err"));
   grid.appendChild(detailCell("method", a.method || "-"));
   grid.appendChild(detailCell("target", a.target || "-"));
   grid.appendChild(detailCell("clients", a.client || "-"));
@@ -492,9 +512,15 @@ function renderDetail() {
     body.appendChild(el("div", { class: "detail-sub",
                                  text: "per-client status" }));
     const chips = el("div", { class: "chips" });
+    const cerrs = a.client_errors || {};
     for (const [cid, st] of Object.entries(per)) {
-      chips.appendChild(el("span", { class: `chip ${st}` },
-        el("b", { text: cid }), el("span", { text: ` ${st}` })));
+      const chip = el("span", { class: `chip ${st}` },
+        el("b", { text: cid }), el("span", { text: ` ${st}` }));
+      if (cerrs[cid]) {
+        chip.title = cerrs[cid];
+        chip.classList.add("has-help");
+      }
+      chips.appendChild(chip);
     }
     body.appendChild(chips);
   }
