@@ -1,0 +1,1 @@
+"""Bench — benchmark target + pyBotnet-style loop vs the Squall engine."""

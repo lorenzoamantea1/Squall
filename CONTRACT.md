@@ -1,0 +1,299 @@
+# Squall — integration contract
+
+This file is the single source of truth the three components (`controller`, `node`,
+`client`) plus `bench` agree on. Read it together with the `core/` package
+(`core/crypto.py`, `core/frame.py`, `core/protocol.py`, `core/metrics.py`,
+`core/config.py`, `core/log.py`). Everything here is already implemented in
+`core/`; the components consume it.
+
+---
+
+## 0. What Squall is
+
+A storm-fleet DDoS botnet, a ground-up reimagining of `pyBotnet` (the
+hub-and-spoke project this lives beside):
+
+| Component | Role |
+|---|---|
+| **controller** | the wheel — commands the fleet |
+| **node** | the rigging — relays signals, forms a mesh |
+| **client** | the sails — do the work (floods) |
+
+Three independently runnable components + a benchmark harness, sharing one
+`core/` package (the protocol *must* match, so it is written once — a
+deliberate departure from pyBotnet's triplicated `core/`).
+
+---
+
+## 1. Layout & how to run
+
+```
+squall/
+  core/            shared protocol + crypto + config + logging  (done)
+  controller/      shell + FastAPI dashboard + campaigns + metrics
+  node/            TCP server, client serving, mesh gossip, relay
+  client/          flood engine (scheduler + methods + plugins) + metrics
+  bench/           benchmark: pyBotnet-style loop vs Squall engine
+  CONTRACT.md      this file
+  README.md        architecture + how to run + why it beats pyBotnet
+  requirements.txt
+```
+
+**Running anything:** every `main.py` bootstraps `sys.path` to the `squall/`
+root itself, so components run from *any* working directory (an upgrade over
+pyBotnet, which required `cd`-ing into each component):
+
+```bash
+python node/main.py        # bind the mesh node
+python client/main.py      # join a node
+python controller/main.py  # operator shell + dashboard
+python bench/bench.py      # engine benchmark
+```
+
+Each component resolves its own `data/` absolutely:
+
+```python
+COMPONENT_DIR = pathlib.Path(__file__).resolve().parent
+DATA_DIR      = COMPONENT_DIR / "data"
+KEYS_DIR      = DATA_DIR / "keys"
+CONFIG_PATH   = DATA_DIR / "<component>.toml"
+TRUST_PATH    = DATA_DIR / "trust.json"
+```
+
+`data/keys/identity.{key,pub.key}` (Ed25519) are auto-generated on first run
+(`IdentityKey.load_or_generate`). `data/<component>.toml` is auto-written with
+defaults on first run (`core.config.load_config`). `data/trust.json` is the TOFU
+store. **No manual key copying** — a fresh checkout just runs.
+
+Add an `__init__.py` to `controller/`, `node/`, `client/`, `core/`, and their
+subpackages (`client/engine/`, `client/plugins/`) so they import cleanly after
+the `sys.path` bootstrap.
+
+---
+
+## 2. Identities & names
+
+Each component has a stable **name** used as its routing id:
+
+```toml
+[identity]
+name = "controller-1"        # default: first 12 hex of the identity pubkey
+```
+
+- `node_id` / `client_id` / `controller_id` = these names.
+- A client's `client_id` is stable across reconnects (campaigns + routing depend
+  on it). Default = short hash of its identity pubkey; override in `client.toml`.
+- Trust is TOFU (`core.config.TrustStore`): first contact pins the identity; a
+  changed identity for a known address logs a warning. No prompts, no copying.
+
+---
+
+## 3. Core transport (already in `core/`)
+
+- **Framing:** `[4B BE len][8B BE seq][12B nonce][ciphertext+tag]`. The seq is
+  bound into the AEAD AAD; `epoch = seq // REKEY_EVERY` selects the
+  ChaCha20-Poly1305 key, so **key rotation is counter-based and needs no extra
+  messages** (forward secrecy across the session).
+- **Handshake** (`core.protocol.handshake`): plaintext `hello` (Ed25519 identity
+  + ephemeral X25519 + role + optional display `name`) → X25519 ECDH → HKDF
+  master (salt = sorted identity pubs) → mutual Ed25519 signature over an
+  order-independent transcript → TOFU trust check. Returns a live
+  `Connection`. `timeout=` bounds the whole exchange (a silent peer raises
+  instead of hanging the connector).
+- **Connection** (`core.frame.Connection`): `.send(obj)` / `.recv()` over JSON
+  envelopes; monotonic seq + `ReplayWindow` (2048 slots) give replay
+  protection; `.close()`, `.peername`, `.peer_name` (the hello `name`, when
+  the peer sent one), `.sock`.
+- **Envelope:** `{"type": MsgType, "id": <str|null>, "ts": float, "body": {...}}`
+  via `core.protocol.envelope`. `id` correlates a COMMAND with its RESPONSE
+  (replaces pyBotnet's drain-stale-responses).
+
+---
+
+## 4. Message bodies (the routing contract)
+
+`MsgType` values and their `body` shapes. `id` is on the envelope, not the body.
+
+### ROSTER — node → controller (push on change + every ~15 s)
+```json
+{"node_id": "node-1",
+ "clients": [{"client_id": "client-a", "addr": "127.0.0.1:5555",
+              "since": 1731600000.0, "load": 0.3}]}
+```
+Controller maintains `client_id → node_id`. Also used to draw the topology.
+
+### COMMAND — controller → node (→ client), routed by `target_client`
+```json
+{"kind": "attack",                      // attack | exec | payload | stop | ping
+ "target_client": "client-a",
+ "attack_id": "att-<uuid>",             // attack / stop
+ "method": "GET", "url": "http://t/",   // attack
+ "duration": 30, "concurrency": 100, "rate": 0,
+ "cmd": "uptime",                       // exec
+ "payload": "sysinfo", "args": {}}      // payload
+```
+Controller looks up `target_client → node_id` and sends to that node. The node
+delivers to the client if local; otherwise it **relays via MESH** to the peer node
+that serves the client. The client replies with RESPONSE (same envelope `id`).
+
+`target_client = "all"` (the dashboard default, `attack start all …` in the
+shell, campaign spec client `all`) fans the attack out: the controller sends one
+COMMAND per roster client under a **shared attack_id**; every client streams its
+own METRICS and the controller merges them into a fleet view (counters, gauges
+and rates sum; p95/p99 take the worst client). `stop` goes to every participant;
+the attack record flips to a terminal status only once all of them answered.
+Fan-out targets that never answer are recorded per client: `"unreachable"`
+when no node could be reached at dispatch time, `"lost"` when a participant
+goes silent mid-attack (stale > 45 s). The fleet attack itself goes `lost`
+once *every* participant is lost; a target unreachable on **every** node makes
+`attack start` fail outright (ControllerError) instead of running empty.
+
+### RESPONSE — client → node → controller (correlates to COMMAND via envelope `id`)
+```json
+{"attack_id": "att-<uuid>", "status": "ok",   // ok | error | stopped | lost
+ "result": {"sent": 12345, "ok": 12300, "p95_ms": 12.3}, "error": null}
+```
+Attacks reply when they finish/stop; exec/payload reply immediately.
+
+### METRICS — client → node → controller (every ~2 s while an attack runs + final)
+`body` = `core.metrics.MetricsSnapshot.to_dict()`:
+```json
+{"attack_id": "...", "method": "GET", "target": "...", "started_ts": 0.0,
+ "sent": 0, "ok": 0, "error": 0, "timeout": 0, "shed": 0,
+ "bytes_in": 0, "bytes_out": 0, "inflight": 0, "queue_depth": 0,
+ "rate_rps": 0.0, "concurrency": 0,
+ "latency": {"count":0,"mean":0,"p50":0,"p95":0,"p99":0,"max":0}}
+```
+Controller keeps the latest snapshot per `attack_id`, serves it to the dashboard
+(SSE), the Prometheus endpoint, and 1-minute SQLite rollups.
+
+### MESH — node ↔ node (gossip every ~10 s)
+```json
+{"node_id": "node-1",
+ "peers": ["127.0.0.1:548", "127.0.0.1:549"],
+ "clients": [{"client_id": "client-a", "node_id": "node-2"}],
+ "load": 0.4, "ts": 0.0}
+```
+Peers merge peer-sets and `client_id → node_id` maps (flood-with-dedup). Gives
+topology, relay routing, and failover knowledge (which node a client moved to).
+
+### REDIRECT — node → client (self-healing)
+```json
+{"nodes": ["127.0.0.1:548", "127.0.0.1:549"], "reason": "failover"}
+```
+Client picks a reachable node and reconnects. Sent when the serving node dies or
+wants to rebalance.
+
+### PING / PONG / ERROR / GOODBYE
+- PING/PONG: `body = {}` (keepalive; a missed pong ⇒ peer suspect).
+- ERROR: `{"message": "...", "code": "..."}`.
+- GOODBYE: `{"reason": "shutdown"}` (graceful close).
+
+---
+
+## 5. Behavioural requirements
+
+### node (`node/`)
+- TCP server (host/port from `node.toml`; default `0.0.0.0:547`). Accepts
+  **controller**, **client**, and **node** (mesh) roles on the same listener — dispatch
+  by the hello `role`.
+- Serves clients: on ROSTER-worthy change, push ROSTER to every connected controller.
+- **Relay:** a COMMAND whose `target_client` is not local is forwarded over a
+  mesh peer connection; the RESPONSE/METRICS travels back the same way.
+- **Mesh gossip** (`node/mesh.py`): configured `mesh_peers` + learned peers;
+  periodic MESH exchange; maintain `client_id → node_id`.
+- **Self-healing:** detect dead controller/client/peer (EOF or ping timeout); when a
+  serving node is gone, clients get REDIRECT to a peer. Reconnect to peers with
+  backoff + jitter.
+- Persist nothing required; roster is in memory (controller is the source of truth).
+
+### client (`client/`)
+- Connect to a node (host/port from `client.toml`; default `127.0.0.1:547`);
+  **self-healing reconnect** with exponential backoff + jitter; honour REDIRECT.
+- **Flood engine** (`client/engine/`) — the centrepiece, built from scratch:
+  - `scheduler.py`: bounded **worker pool**; **token-bucket rate limiter** per
+    target (`rate` req/s, 0 = unlimited); **AIMD adaptive concurrency** (grow
+    in-flight on success/low latency, halve on timeout/error/latency spike);
+    **backpressure** (bounded queue; `on_full = shed | block`, count `shed`).
+    Burst dispatch: the datagram family (`UDP`, `DNS`) is persistent and sends
+    `burst` datagrams (option, default 16) per event-loop yield, recording one
+    metrics unit per burst — `record(..., units=K)` scales sent/ok/error and
+    the latency histogram by K. Churn methods honour `hold_ms` (option) so a
+    bench can hold sockets past the SYN-retransmit wave.
+  - `methods.py`: attack surfaces as a **plugin registry**
+    (`@method("GET")`, `register_method`, `list_methods`). Built-ins:
+    HTTP/1.1 `GET/POST/PUT/DELETE/HEAD` (aiohttp, keep-alive pool, custom
+    headers/body/query, cache-bust, range), `H2` (h2, multiplexed — *not* a
+    fresh TLS+h2 per request like pyBotnet), `WS` (websocket), `SLOWLORIS`,
+    TCP `SYN/ACK/FIN/RST/CONNECT` churn, `UDP`, `ICMP`, `DNS` (scapy, spoofed
+    src), and **custom packet crafting** via scapy (flag combos, payloads,
+    random/spoofed source subnets).
+  - `metrics.py`: per-attack collector feeding `MetricsSnapshot`
+    (counters, gauges, `LatencyHistogram`). Push METRICS every ~2 s + final.
+  - `plugins/`: drop-in attack plugins (ship at least one, e.g. `minecraft`
+    ping/handshake, mirroring pyBotnet's MC surface). Loader scans the dir.
+- Engine must expose: start(attack_spec) → runs → metrics; stop(attack_id);
+  list active. Multiple concurrent attacks per client allowed.
+- **Benchmark** (`bench/bench.py` + `bench/target.py`): `bench/target.py` is
+  stdlib `http.server` + `h2` — HTTP/1.1 (GET/HEAD/POST/PUT/DELETE), real
+  HTTP/2 (an h2 preface switches that connection to the h2 state machine), and
+  a `/ws` websocket echo endpoint. `bench/bench.py` sweeps `--methods`
+  (default `GET,H2`) running **both legs per method** against the same target:
+  the **baseline** (pyBotnet's shape — blocking-urllib workers for HTTP,
+  H2RapidReset for H2, matching naive loops for the WS/TCP/SLOWLORIS/UDP
+  families; no pooling, no rate limit, no scheduling) and the **Squall
+  engine**. Prints `method / impl / req/s / p50 / p95 / p99 / err% /
+  req-per-s-per-worker` plus the engine speedup per method, and writes
+  `bench/results.json`. Flags: `--target URL`, `--duration`, `--concurrency`,
+  `--methods`, `--out`.
+
+### controller (`controller/`)
+- `controller.py`: connect to nodes (from `controller.toml` `nodes = [...]`), keep
+  ROSTER, route COMMAND by `client_id → node_id`, collect RESPONSE/METRICS,
+  track active attacks, **self-healing** node reconnects.
+- `controller.toml` extras: `[api] token` — shared secret gating the
+  dashboard (`X-Squall-Token` header or `?token=` query param; empty = open,
+  the LAN-trust default); `[fleet] merge` — `worst` (default) or `mean`, how
+  fan-out p95/p99/max fold into the fleet view.
+- `shell.py` + `commands.py`: **prompt_toolkit** shell — dynamic completions
+  (node/client ids, methods, campaign names, paths), history, styled prompt,
+  live status. Commands: `connect`, `topology`, `clients`, `nodes`, `nodes
+  mesh`, `attack start|stop|list`, `campaign create|run|list|stop|delete|
+  enable|disable`, `bench`, `metrics`, `stopall`, `status`, `trust`, `log`,
+  `role`, `help`, `quit`. **Roles** (not root/non-root):
+  `viewer` < `operator` < `admin` (gated per command; default role from
+  `controller.toml`, override `--role`).
+- `api.py`: **FastAPI + uvicorn** dashboard — `GET /` (serves `controller/web/`),
+  `GET /events` (SSE: topology + metrics deltas + log lines),
+  `GET /api/topology|clients|nodes|methods|attacks|campaigns|runs|logs|rollups`,
+  `POST /api/attacks/start|stop|stop-all`, `POST /api/campaigns` (create) plus
+  `/api/campaigns/run|stop|toggle|delete`, `POST /api/logs/clear`,
+  `GET /api/metrics`, `GET /metrics` (Prometheus text). Frontend = vanilla JS
+  + Canvas/SVG (no CDN, no build): a hash-routed
+  console with six pages — `#/overview` (KPI strip + state/command/telemetry
+  wall), `#/fleet` (topology + node cards + client load bars), `#/attacks`
+  (launch form + full ledger + per-client detail pane), `#/campaigns` (create
+  form + campaign run/stop + run ledger), `#/metrics` (four live charts +
+  1-minute rollups), `#/logs` (filterable journal).
+- `campaigns.py` + `store.py`: **SQLite** (`controller/data/squall.db`) — campaigns
+  (named attack plans + schedule: once/interval/cron-lite) and `attack_runs` +
+  1-minute `metrics_rollups`. A scheduler thread fires due campaigns.
+- Guard the `fastapi`/`prompt_toolkit` imports so `controller/main.py` can run
+  shell-only or api-only (`--shell` / `--api` / `--both`, default `--both`).
+
+---
+
+## 6. Conventions
+
+- Python ≥ 3.11. stdlib first: `asyncio`, `sqlite3`, `tomllib`, `json`,
+  `statistics`, `time`, `random`, `socket`, `struct`, `dataclasses`, `enum`,
+  `pathlib`, `argparse`, `logging`, `threading`. Third-party only as in
+  `requirements.txt`.
+- Logging via `core.log.get_logger(name)` (one shared format).
+- Config via `core.config.load_config(path, defaults)` (auto-creates).
+- Trust via `core.config.TrustStore`.
+- Every frame is an envelope; always set `id` on COMMAND/RESPONSE pairs.
+- Graceful shutdown: SIGINT/SIGTERM → GOODBYE + close sockets + join threads.
+- No blocking `input()` in library code (the shell owns stdin).
+- Keep components independently runnable; `controller` must not import `node`/`client`
+  and vice versa (only `core` is shared).

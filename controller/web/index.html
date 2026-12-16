@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Squall controller — live fleet topology, attack control and metrics.">
+<title>Squall — Controller Console</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' fill='%230a0a0a'/><polygon points='13 2 3 14 12 14 11 22 21 10 12 10 13 2' fill='%23ff6b2b'/></svg>">
+</head>
+<body>
+
+<div class="shell">
+
+  <aside class="side">
+    <div class="side-brand">
+      <svg class="bolt" viewBox="0 0 24 24" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" fill="currentColor"/></svg>
+      <span class="side-name">SQUALL</span>
+      <span class="side-sub">controller console</span>
+    </div>
+    <nav class="side-nav" aria-label="pages">
+      <a href="#/overview"   data-page="overview">overview</a>
+      <a href="#/fleet"      data-page="fleet">fleet</a>
+      <a href="#/attacks"    data-page="attacks">attacks</a>
+      <a href="#/campaigns"  data-page="campaigns">campaigns</a>
+      <a href="#/metrics"    data-page="metrics">metrics</a>
+      <a href="#/logs"       data-page="logs">logs</a>
+    </nav>
+    <div class="side-foot">
+      <span id="stat-conn" class="conn">connecting…</span>
+      <span class="side-clock"><span id="clock">--:--:--</span> local</span>
+    </div>
+  </aside>
+
+  <div class="main">
+
+    <header class="topbar">
+      <h1 id="page-title">overview</h1>
+      <div class="top-right">
+        <span class="top-id" id="ctrl-id">controller</span>
+      </div>
+    </header>
+
+    <div class="page-wrap">
+
+      <!-- ==================================================== overview ==== -->
+      <section class="page" id="page-overview">
+        <div class="kpis" aria-label="fleet summary">
+          <div class="kpi">
+            <span class="kpi-label">nodes online</span>
+            <span class="kpi-value" id="kpi-nodes">–</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">clients connected</span>
+            <span class="kpi-value" id="kpi-clients">–</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">attacks running</span>
+            <span class="kpi-value" id="kpi-attacks">–</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">campaigns enabled</span>
+            <span class="kpi-value" id="kpi-campaigns">–</span>
+          </div>
+        </div>
+
+        <div class="wall">
+          <section class="col">
+            <div class="col-head"><span class="sec-no">01</span><h2>state</h2><i class="rule"></i></div>
+            <div class="box">
+              <div class="box-head">
+                <span>fleet topology</span>
+                <div class="legend">
+                  <span><i class="dot ctrl"></i>controller</span>
+                  <span><i class="dot node"></i>node</span>
+                  <span><i class="dot client"></i>client</span>
+                  <span><i class="dot dead"></i>down</span>
+                  <span><i class="line mesh"></i>mesh</span>
+                </div>
+              </div>
+              <svg id="topo-ov" class="topo" viewBox="0 0 900 340" preserveAspectRatio="xMidYMid meet"></svg>
+            </div>
+            <div class="box">
+              <div class="box-head"><span>nodes</span></div>
+              <div class="tablewrap">
+                <table id="nodes-table">
+                  <thead><tr><th scope="col">node</th><th scope="col">addr</th><th scope="col">state</th><th scope="col">clients</th><th scope="col">peers</th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="box">
+              <div class="box-head"><span>clients</span></div>
+              <div class="tablewrap">
+                <table id="clients-table">
+                  <thead><tr><th scope="col">client</th><th scope="col">node</th><th scope="col">addr</th><th scope="col">load</th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section class="col">
+            <div class="col-head"><span class="sec-no">02</span><h2>command</h2><i class="rule"></i></div>
+            <div class="box">
+              <div class="box-head"><span>active attacks</span>
+                <button class="mini mini-stop" type="button"
+                        data-stop-all>stop all</button></div>
+              <div class="tablewrap">
+                <table id="attacks-table">
+                  <thead><tr><th scope="col">id</th><th scope="col">status</th>
+                             <th scope="col">clients</th><th scope="col"></th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="box">
+              <div class="box-head"><span>campaigns</span></div>
+              <div class="tablewrap">
+                <table id="campaigns-table">
+                  <thead><tr><th scope="col">name</th><th scope="col">on</th><th scope="col">schedule</th><th scope="col">attacks</th><th scope="col">next run</th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section class="col">
+            <div class="col-head"><span class="sec-no">03</span><h2>telemetry</h2><i class="rule"></i></div>
+            <div class="box">
+              <div class="box-head">
+                <span>live metrics</span>
+                <select id="attack-select" aria-label="select attack"></select>
+              </div>
+              <div class="chart-stack">
+                <div class="chart">
+                  <div class="chart-head">
+                    <h3>requests / s</h3>
+                    <span class="chart-val" id="val-rps">–</span>
+                  </div>
+                  <canvas id="chart-rps" height="120"></canvas>
+                </div>
+                <div class="chart">
+                  <div class="chart-head">
+                    <h3>network throughput</h3>
+                    <span class="chart-val" id="val-bytes">–</span>
+                  </div>
+                  <canvas id="chart-bytes" height="120"></canvas>
+                </div>
+                <div class="chart">
+                  <div class="chart-head">
+                    <h3>latency p95</h3>
+                    <span class="chart-val" id="val-lat">–</span>
+                  </div>
+                  <canvas id="chart-lat" height="120"></canvas>
+                </div>
+              </div>
+            </div>
+            <div class="box">
+              <div class="box-head"><span>log tail</span></div>
+              <div id="log"></div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ======================================================== fleet ==== -->
+      <section class="page" id="page-fleet">
+        <div class="box">
+          <div class="box-head">
+            <span>fleet topology</span>
+            <div class="legend">
+              <span><i class="dot ctrl"></i>controller</span>
+              <span><i class="dot node"></i>node</span>
+              <span><i class="dot client"></i>client</span>
+              <span><i class="dot dead"></i>down</span>
+              <span><i class="line mesh"></i>mesh</span>
+            </div>
+          </div>
+          <svg id="topo-fl" class="topo topo-big" viewBox="0 0 900 340" preserveAspectRatio="xMidYMid meet"></svg>
+        </div>
+        <div class="cards" id="node-cards"></div>
+        <div class="box">
+          <div class="box-head"><span>clients</span></div>
+          <div class="tablewrap tall">
+            <table id="clients-fl">
+              <thead><tr><th scope="col">client</th><th scope="col">node</th><th scope="col">addr</th><th scope="col">up for</th><th scope="col">load</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======================================================= attacks ==== -->
+      <section class="page" id="page-attacks">
+        <div class="split">
+          <div class="split-left">
+            <div class="box">
+              <div class="box-head"><span>launch</span></div>
+              <form id="attack-form" class="ledger">
+                <div class="lrow">
+                  <label for="f-client">client</label>
+                  <select id="f-client" required></select>
+                </div>
+                <div class="lrow">
+                  <label for="f-method">method</label>
+                  <select id="f-method"></select>
+                </div>
+                <div class="lrow">
+                  <label for="f-url">target</label>
+                  <input id="f-url" type="text" value="http://127.0.0.1:8000/" required>
+                </div>
+                <div class="lrow tri">
+                  <label for="f-duration">dur·s</label>
+                  <input id="f-duration" type="number" value="30" min="1">
+                  <label for="f-concurrency">conc</label>
+                  <input id="f-concurrency" type="number" value="100" min="1">
+                  <label for="f-rate">rate·r/s</label>
+                  <input id="f-rate" type="number" value="0" min="0">
+                </div>
+                <div class="lrow act">
+                  <span></span>
+                  <button class="btn-primary" type="submit">start attack</button>
+                </div>
+              </form>
+              <div id="form-msg" class="form-msg"></div>
+            </div>
+          </div>
+          <div class="split-right">
+            <div class="box">
+              <div class="box-head"><span>attack ledger</span>
+                <button class="mini mini-stop" type="button"
+                        data-stop-all>stop all</button></div>
+              <div class="tablewrap tall">
+                <table id="attacks-full">
+                  <thead><tr><th scope="col">id</th><th scope="col">status</th><th scope="col">method</th><th scope="col">target</th>
+                             <th scope="col">clients</th><th scope="col">age</th><th scope="col"></th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="box" id="attack-detail">
+              <div class="box-head"><span>attack detail</span><span class="box-hint" id="detail-hint">pick a row</span></div>
+              <div class="detail-body" id="detail-body">
+                <p class="empty">(no attack selected)</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================== campaigns ==== -->
+      <section class="page" id="page-campaigns">
+        <div class="split">
+          <div class="split-left">
+            <div class="box">
+              <div class="box-head"><span>new campaign</span></div>
+              <form id="campaign-form" class="ledger">
+                <div class="lrow">
+                  <label for="c-name">name</label>
+                  <input id="c-name" type="text" placeholder="storm-1" required>
+                </div>
+                <div class="lrow col">
+                  <label for="c-attacks">attacks</label>
+                  <textarea id="c-attacks" rows="4" placeholder="all GET http://127.0.0.1:8000/ 30 100 0; fan-1 POST http://x/ 60"></textarea>
+                </div>
+                <div class="lrow">
+                  <label for="c-schedule">schedule</label>
+                  <input id="c-schedule" type="text" value="once"
+                         placeholder="once | interval:300 | cron:04:00">
+                </div>
+                <div class="lrow act">
+                  <span></span>
+                  <button class="btn-primary" type="submit">create</button>
+                </div>
+              </form>
+              <div id="campaign-msg" class="form-msg"></div>
+            </div>
+          </div>
+          <div class="split-right">
+            <div class="box">
+              <div class="box-head"><span>campaigns</span></div>
+              <div class="tablewrap tall">
+                <table id="campaigns-fl">
+                  <thead><tr><th scope="col">name</th><th scope="col">on</th><th scope="col">schedule</th><th scope="col">attacks</th>
+                             <th scope="col">last run</th><th scope="col">next run</th><th scope="col"></th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="box">
+              <div class="box-head"><span>attack runs</span></div>
+              <div class="tablewrap tall">
+                <table id="runs-table">
+                  <thead><tr><th scope="col">run id</th><th scope="col">campaign</th><th scope="col">client</th><th scope="col">method</th>
+                             <th scope="col">target</th><th scope="col">status</th><th scope="col">started</th><th scope="col">ended</th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======================================================= metrics ==== -->
+      <section class="page" id="page-metrics">
+        <div class="box">
+          <div class="box-head">
+            <span>live metrics</span>
+            <select id="attack-select-m" aria-label="select attack"></select>
+          </div>
+          <div class="chart-grid">
+            <div class="chart">
+              <div class="chart-head">
+                <h3>requests / s</h3>
+                <span class="chart-val" id="mval-rps">–</span>
+              </div>
+              <canvas id="mchart-rps" height="240"></canvas>
+            </div>
+            <div class="chart">
+              <div class="chart-head">
+                <h3>network throughput</h3>
+                <span class="chart-val" id="mval-bytes">–</span>
+              </div>
+              <canvas id="mchart-bytes" height="240"></canvas>
+            </div>
+            <div class="chart">
+              <div class="chart-head">
+                <h3>latency p95 / p99</h3>
+                <span class="chart-val" id="mval-lat">–</span>
+              </div>
+              <canvas id="mchart-lat" height="240"></canvas>
+            </div>
+            <div class="chart">
+              <div class="chart-head">
+                <h3>latency p50</h3>
+                <span class="chart-val" id="mval-p50">–</span>
+              </div>
+              <canvas id="mchart-p50" height="240"></canvas>
+            </div>
+          </div>
+        </div>
+        <div class="box">
+          <div class="box-head"><span>1-minute rollups</span></div>
+          <div class="tablewrap tall">
+            <table id="rollups-table">
+              <thead><tr><th scope="col">bucket</th><th scope="col">sent</th><th scope="col">ok</th><th scope="col">error</th><th scope="col">shed</th>
+                         <th scope="col">bytes in</th><th scope="col">bytes out</th><th scope="col">peak rps</th>
+                         <th scope="col">p50</th><th scope="col">p95</th><th scope="col">p99</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================================================== logs ==== -->
+      <section class="page" id="page-logs">
+        <div class="box">
+          <div class="box-head">
+            <span>controller journal</span>
+            <div class="log-tools">
+              <div class="log-filters" id="log-filters">
+                <button class="mini filter active" data-level="all">all</button>
+                <button class="mini filter" data-level="info">info</button>
+                <button class="mini filter" data-level="warning">warn</button>
+                <button class="mini filter" data-level="error">error</button>
+                <button class="mini filter" data-level="debug">debug</button>
+              </div>
+              <input id="log-q" type="search" placeholder="grep…">
+              <button class="mini" type="button" data-export-logs>export</button>
+              <button class="mini" type="button" data-clear-logs>clear</button>
+              <span class="box-hint" id="log-count"></span>
+            </div>
+          </div>
+          <div id="log-full" class="log-full"></div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
