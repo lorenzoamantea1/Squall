@@ -722,15 +722,6 @@ button.mini:focus-visible { outline: 1px solid var(--ink-3); outline-offset: 1px
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* the error reason spans the full row and wraps — it is the one value
-   meant to be read, not scanned */
-.detail-cell.err { grid-column: 1 / -1; }
-.detail-cell.err .v {
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  overflow-wrap: anywhere;
-}
 
 .detail-sub {
   margin: 14px 0 6px;

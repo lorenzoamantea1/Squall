@@ -89,13 +89,6 @@ def _merge_attack_results(prev: dict, cur: dict,
     return out
 
 
-def _join_errors(errs: dict) -> str:
-    """One readable line summarising per-client error reasons."""
-    if errs:
-        return "; ".join(f"{c}: {w}" for c, w in errs.items())
-    return "attack failed"
-
-
 class ControllerError(Exception):
     pass
 
@@ -532,8 +525,6 @@ class Controller:
                     att["status"] = "running"   # fan-out: others still running
                 elif any(s == "error" for s in per.values()):
                     att["status"] = "error"      # one bad participant wins
-                    if not att.get("error"):
-                        att["error"] = _join_errors(att.get("client_errors"))
                 elif any(s == "stopped" for s in per.values()):
                     att["status"] = "stopped"
                 else:
@@ -788,8 +779,6 @@ class Controller:
                 if att is not None:
                     att["status"] = "error"
                     att["ended"] = time.time()
-                    if not att.get("error"):
-                        att["error"] = "no client reachable"
                 if record_run:
                     try:
                         self.store.end_run(aid, "error",

@@ -345,12 +345,14 @@ function renderClientSelect() {
   sel.value = ids.includes(current) ? current : "all";
 }
 
-// why this attack ended in a non-ok status — surfaced as hover titles
+// why this attack ended in a non-ok status — surfaced as hover titles.
+// One client: its reason verbatim. Many: a count line, because folding
+// every client's reason into one string turns into a wall of text.
 function statusHelp(a) {
-  const errs = a.client_errors || {};
-  if (a.error) return a.error;
-  if (Object.keys(errs).length) {
-    return Object.entries(errs).map(([c, w]) => `${c}: ${w}`).join("; ");
+  const errs = Object.entries(a.client_errors || {});
+  if (errs.length === 1) return errs[0][1];
+  if (errs.length) {
+    return `${errs.length} clients failed — pick the row for per-client reasons`;
   }
   if (a.status === "lost") return "node link lost mid-attack";
   if (a.status === "unreachable") return "no live node connection";
@@ -462,8 +464,8 @@ function selectAttack(id) {
   if (state.page === "metrics") loadRollups();
 }
 
-function detailCell(k, v, cls = "") {
-  return el("div", { class: "detail-cell" + (cls ? " " + cls : "") },
+function detailCell(k, v) {
+  return el("div", { class: "detail-cell" },
     el("span", { class: "k", text: k }),
     el("span", { class: "v", text: String(v) }));
 }
@@ -484,8 +486,6 @@ function renderDetail() {
   const lat = snap.latency || {};
   const grid = el("div", { class: "detail-grid" });
   grid.appendChild(detailCell("status", a.status));
-  const aErr = statusHelp(a);
-  if (aErr) grid.appendChild(detailCell("error", aErr, "err"));
   grid.appendChild(detailCell("method", a.method || "-"));
   grid.appendChild(detailCell("target", a.target || "-"));
   grid.appendChild(detailCell("clients", a.client || "-"));
