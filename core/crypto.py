@@ -1,6 +1,6 @@
 """Ed25519 identities, X25519 sessions, ChaCha20-Poly1305 AEAD.
 
-Trust model (stronger than pyBotnet's RSA-2048 + AES-GCM):
+Trust model (stronger than RSA-2048 + AES-GCM):
 
 * **Identities** are Ed25519 keypairs (fast, small, modern) — one per component
   (controller, node, client), auto-generated on first run, no manual key copying.

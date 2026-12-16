@@ -1,10 +1,9 @@
 """The rebuilt flood engine — the centrepiece of Squall.
 
-pyBotnet's client ran *N threads, each a bare ``while not expired:
-request()`` loop* (``NetworkUtilities.execute_request_async`` in
-``client/core/utilities.py``). It had no rate limit, no adaptivity, no
-backpressure and no metrics — and its H2RESET re-established TLS+h2 per
-request. The engine here adds all four:
+The classic hub-and-spoke client ran *N threads, each a bare
+``while not expired: request()`` loop*. It had no rate limit, no
+adaptivity, no backpressure and no metrics — and its H2RESET
+re-established TLS+h2 per request. The engine here adds all four:
 
 1. **Bounded worker pool** — concurrency is a fixed pool of asyncio tasks per
    attack, not "however many tasks a command happened to spawn".

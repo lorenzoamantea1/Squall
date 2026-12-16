@@ -1,10 +1,9 @@
 # Squall
 
-A sudden storm on the horizon: a ground-up DDoS botnet that reimagines
-[`pyBotnet`](https://github.com/lorenzoamantea1/pyBotnet) (the hub-and-spoke
-project it lives beside) around three
-storm-fleet components — a **controller** that commands, **nodes** that relay and form
-a mesh, and **clients** that do the work — sharing one small `core/` package, with
+A sudden storm on the horizon: a ground-up DDoS botnet in the hub-and-spoke
+shape, rebuilt around three storm-fleet components — a **controller** that
+commands, **nodes** that relay and form a mesh, and **clients** that do the
+work — sharing one small `core/` package, with
 modern crypto, a rebuilt adaptive flood engine, an operator shell, and a live
 web dashboard.
 
@@ -46,13 +45,13 @@ The live console, shot at audit scale: **3 meshed nodes, 60 clients, and one
 
 ## Why Squall exists
 
-pyBotnet works, but it was built as a teaching-shaped botnet: RSA-2048 +
-AES-GCM auth, a per-request flood loop with no rate limiting or adaptivity, a
-readline shell gated by OS username, and three near-identical `core/` packages
-copy-pasted into every component. Squall keeps the topology and the ideas, and
-rebuilt the rest to win on three axes:
+The hub-and-spoke shape works, but a teaching-shaped build of it ships
+RSA-2048 + AES-GCM auth, a per-request flood loop with no rate limiting or
+adaptivity, a readline shell gated by OS username, and near-identical `core/`
+packages copy-pasted into every component. Squall keeps the topology and the
+ideas, and rebuilt the rest to win on three axes:
 
-| Axis | pyBotnet | **Squall** |
+| Axis | Baseline shape | **Squall** |
 |---|---|---|
 | **Attacks** | per-request coroutine loops; no rate limit, no adaptivity, no backpressure, no metrics; H2RESET re-established TLS+h2 *per request* | worker pool + **token-bucket rate limiter** + **AIMD adaptive concurrency** + **backpressure** + per-attack **metrics**; multiplexed H2; scapy raw-packet surfaces; a plugin registry |
 | **Security** | RSA-2048 + AES-256-GCM; manual `cp pub.key`; root/non-root | **Ed25519** identities + **X25519** sessions + **ChaCha20-Poly1305**; mutual auth; signed + **replay-protected**; **counter-based key rotation** (forward secrecy, zero extra messages); **TOFU** trust — no manual key copying |
@@ -67,8 +66,7 @@ and **self-healing** reconnects) — detailed below.
 ## Running
 
 Install once, then run any component **from any directory** (each `main.py`
-bootstraps `sys.path` to the `squall/` root itself — pyBotnet required `cd`-ing
-into each component):
+bootstraps `sys.path` to the `squall/` root itself):
 
 ```bash
 cd squall
@@ -130,13 +128,13 @@ squall/
   controller/  shell, FastAPI dashboard, campaigns, metrics aggregation
   node/        TCP server, client serving, mesh gossip, relay, redirect
   client/      flood engine (scheduler + methods + plugins), metrics
-  bench/       benchmark — pyBotnet-style loop vs the Squall engine
+  bench/       benchmark — per-request baseline vs the Squall engine
 ```
 
 `core/` is the **only** shared module. The components never import each other —
 they agree only through the `core/` protocol, so each stays independently
-runnable and testable. (pyBotnet, by contrast, triplicates `core/` into every
-component and keeps them in sync by hand.)
+runnable and testable. (The alternative is a triplicated `core/` in every
+component, kept in sync by hand.)
 
 ### The protocol (`core/`)
 
@@ -162,7 +160,7 @@ lifetime with **zero extra round-trips**. A compromised epoch key reveals only
 that epoch's frames.
 
 Messages are JSON envelopes — `{"type", "id", "ts", "body"}` — where `id`
-correlates a `COMMAND` with its `RESPONSE` (replacing pyBotnet's
+correlates a `COMMAND` with its `RESPONSE` (replacing the
 drain-stale-responses desync hack). The full body schema for every message type
 lives in [CONTRACT.md](CONTRACT.md) §4.
 
@@ -170,7 +168,7 @@ lives in [CONTRACT.md](CONTRACT.md) §4.
 
 Nodes gossip with each other (`MESH` every ~10 s): peer sets and a
 `client_id → node_id` map, merged with dedup. This gives the fleet three things
-pyBotnet's static hub-and-spoke does not:
+a static hub-and-spoke does not:
 
 - **Topology awareness** — the controller draws the real graph (nodes, their clients,
   mesh edges).
@@ -181,10 +179,10 @@ pyBotnet's static hub-and-spoke does not:
 
 ### The flood engine (`client/engine/`) — the centrepiece
 
-pyBotnet's floods are `while not expired: await one_request()` loops: no rate
+The classic floods are `while not expired: await one_request()` loops: no rate
 limit, no adaptivity, no backpressure, no metrics, and an H2 flood that
-re-establishes TLS + the h2 preface *per request*. Squall's engine replaces that
-with a real scheduler:
+re-establishes TLS + the h2 preface *per request*. Squall's engine replaces
+that with a real scheduler:
 
 - **Worker pool** — bounded asyncio concurrency per attack.
 - **Token-bucket rate limiter** — per-target req/s ceiling (`rate`, 0 =
@@ -210,7 +208,7 @@ to add a surface (an example `minecraft.py` ships).
 ### Security model
 
 - **Ed25519** identities (fast, small) auto-generated per component — no manual
-  key copying (pyBotnet required `cp controller/.../pub.key node/.../`).
+  key copying (no `cp controller/.../pub.key node/.../` step).
 - **X25519** ephemeral sessions + **ChaCha20-Poly1305** AEAD.
 - **Mutual** authentication; every frame **signed-adjacent** (seq in AAD) and
   **replay-protected** (sliding window).
@@ -223,8 +221,8 @@ to add a surface (an example `minecraft.py` ships).
 
 - **prompt_toolkit shell** with dynamic completions (client ids, node ids,
   attack methods, campaign names, paths), history, and a styled prompt.
-- **Roles** — `viewer` < `operator` < `admin` gate commands (pyBotnet gated by
-  OS username: root = full, others = limited).
+- **Roles** — `viewer` < `operator` < `admin` gate commands (OS-username
+  gating — root = full, others = limited — is the alternative).
 - **FastAPI dashboard** — a live topology graph, attack start/stop controls,
   real-time charts (req/s, bytes/s, p50/p95/p99 latency) fed by Server-Sent
   Events,
@@ -247,7 +245,7 @@ prints a comparison and writes `bench/results.json`. By default it benchmarks
 `--hold-ms N` to make churn methods hold each socket N ms before closing (the
 SYN-retransmit wave on some boxes swamps unheld sub-ms churn).
 
-The **baseline** leg reproduces pyBotnet's shape per family: blocking-urllib
+The **baseline** leg reproduces the classic shape per family: blocking-urllib
 worker threads for HTTP/1.1, `H2RapidReset` (a fresh TCP+h2 connection and an
 immediate stream reset per request) for H2, a fresh session per message for
 WS, connect/close threads for TCP churn, held partial-header sockets for
@@ -323,21 +321,21 @@ DNS      engine   201793.7      0.50      0.95      0.99    0.00%       4035.87
   remaining gap is honest work — the baseline replays identical bytes, the
   engine builds a fresh query per datagram.
 
-**Breadth beyond HTTP.** GET/POST/H2/WS are the only methods pyBotnet has a
-baseline for; the rest are surfaces Squall adds, and the engine holds up on
+**Breadth beyond HTTP.** GET/POST/H2/WS are the only methods the baseline
+covers; the rest are surfaces Squall adds, and the engine holds up on
 all of them at concurrency 50 with zero errors — WebSocket ~25.1k msg/s,
 UDP ~389k datagrams/s, DNS ~202k queries/s, held connection churn ~6.5k/s,
-and Slowloris holding 50 slow connections open indefinitely. pyBotnet's loop
-had no multiplexed or raw-packet equivalent for any of these.
+and Slowloris holding 50 slow connections open indefinitely. A per-request
+loop had no multiplexed or raw-packet equivalent for any of these.
 
 ---
 
-## What's better than pyBotnet — in one place
+## Design wins, in one place
 
 **Attacks**
 - Rate-limited (token bucket), adaptive (AIMD), backpressured (bounded queue +
-  shed), and *measured* (per-attack metrics + latency percentiles) — pyBotnet
-  had none of these.
+  shed), and *measured* (per-attack metrics + latency percentiles) — the
+  baseline had none of these.
 - Multiplexed H2 instead of a fresh TLS+h2 per request.
 - Raw-packet surfaces (SYN/ICMP/DNS, spoofed sources) via scapy, plus a plugin
   registry so new surfaces are a file drop.
@@ -349,8 +347,8 @@ had no multiplexed or raw-packet equivalent for any of these.
 
 **Shell & UI**
 - A real shell (completions, history, roles) and a live web dashboard with
-  charts + attack controls + Prometheus — pyBotnet had a readline shell and no
-  UI.
+  charts + attack controls + Prometheus — the baseline had a readline shell
+  and no UI.
 
 **Architecture (original)**
 - Node **mesh** with relay routing, client migration, and `REDIRECT` failover.
@@ -396,4 +394,4 @@ squall/
   requirements.txt
 ```
 
-License: GPL v3 (matches pyBotnet).
+License: GPL v3.

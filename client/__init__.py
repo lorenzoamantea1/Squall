@@ -1,6 +1,6 @@
 """Squall client — the worker / flood engine.
 
-The client is pyBotnet's *client* reborn. It connects to a node over the
+The client is the hub-and-spoke *client* reborn. It connects to a node over the
 ``core`` protocol, receives routed COMMANDs (attacks, exec, payloads) and
 does the work with the rebuilt flood engine in :mod:`client.engine`:
 

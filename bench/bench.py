@@ -1,11 +1,11 @@
-"""Benchmark: a pyBotnet-style per-request baseline vs the Squall engine.
+"""Benchmark: a per-request baseline vs the Squall engine.
 
 Both legs hit the same target for the same duration/concurrency, per method::
 
     python3 bench/target.py --port 8765 &
     python3 bench/bench.py --duration 10 --concurrency 50 --methods GET,H2
 
-* **baseline** — pyBotnet's shape: one request per fresh connection, no
+* **baseline** — the classic shape: one request per fresh connection, no
   scheduling, no metrics. HTTP methods use blocking ``urllib`` worker
   threads; H2 reproduces ``H2RapidReset`` (fresh TCP+h2 connection, headers,
   instant stream RST, body never read); WS/CONNECT/SLOWLORIS/UDP families get
@@ -71,7 +71,7 @@ def _summarise(sent: int, ok: int, err: int, lat: list[float],
 
 
 # --------------------------------------------------------------------------- #
-# Baseline legs (pyBotnet shape: per-request connection, no scheduling)
+# Baseline legs (classic shape: per-request connection, no scheduling)
 # --------------------------------------------------------------------------- #
 def _http_baseline(method: str, target: str, duration: float,
                    concurrency: int) -> dict:
@@ -210,7 +210,7 @@ def _ws_baseline(target: str, duration: float, concurrency: int) -> dict:
 
 def _tcp_baseline(target: str, duration: float, concurrency: int,
                   hold_ms: float = 0.0) -> dict:
-    """Connect-and-close churn (pyBotnet L4Async shape)."""
+    """Connect-and-close churn (classic L4 churn shape)."""
     t = parse_target(target)
     stop_at = time.time() + duration
     lock = threading.Lock()
@@ -425,7 +425,7 @@ def _print_table(results: list[dict]) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="pyBotnet-style baseline vs the Squall flood engine")
+        description="per-request baseline vs the Squall flood engine")
     ap.add_argument("--target", default="http://127.0.0.1:8765/")
     ap.add_argument("--duration", type=float, default=10.0)
     ap.add_argument("--concurrency", type=int, default=30)

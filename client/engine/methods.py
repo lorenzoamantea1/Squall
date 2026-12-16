@@ -18,12 +18,12 @@ pool (the engine counts ``sent``, times the call and handles timeouts).
 themselves per request unit (an H2 stream, a websocket message, a held
 slowloris socket, an MC login).
 
-Built-ins mirror (and extend) pyBotnet's client surfaces:
+Built-ins mirror (and extend) the classic client surfaces:
 
 * ``GET/POST/PUT/DELETE/HEAD`` — aiohttp keep-alive pool
   (``TCPConnector(limit=0, limit_per_host=…)``), custom headers/body/query,
   cache-bust ``?_=rand``, range.
-* ``H2`` — the ``h2`` library, MULTIPLEXED over ONE connection (pyBotnet's
+* ``H2`` — the ``h2`` library, MULTIPLEXED over ONE connection (the classic
   H2RESET re-established TLS+h2 per request; this does not).
 * ``WS`` — aiohttp websocket flood.
 * ``SLOWLORIS`` — held sockets, partial headers + keep-alive header ~10 s.
@@ -213,7 +213,7 @@ class AttackContext:
 # --------------------------------------------------------------------------- #
 # Shared helpers
 # --------------------------------------------------------------------------- #
-# The same six user agents pyBotnet's NetworkUtilities cycled through.
+# The same six user agents the classic client cycled through.
 _USER_AGENTS = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/115.0 Safari/537.36",
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/114.0 Safari/537.36",
@@ -383,10 +383,10 @@ def _swallow_future_exception(fut):
 class H2ConnectionPool:
     """ONE multiplexed HTTP/2 connection for the whole attack.
 
-    pyBotnet's ``H2RapidReset`` opened a fresh TLS+TCP connection, wrote the
-    h2 preface, built a fresh ``H2Connection``, sent headers and instantly
-    RST the stream — per request. This pool keeps a single connection alive
-    and multiplexes every stream over it.
+    The classic ``H2RapidReset`` opened a fresh TLS+TCP connection, wrote
+    the h2 preface, built a fresh ``H2Connection``, sent headers and
+    instantly RST the stream — per request. This pool keeps a single
+    connection alive and multiplexes every stream over it.
     """
 
     def __init__(self, host: str, port: int, scheme: str = "http"):
@@ -576,7 +576,7 @@ async def h2_flood(ctx: AttackContext) -> None:
 # --------------------------------------------------------------------------- #
 @method("WS", persistent=True)
 async def ws_flood(ctx: AttackContext) -> None:
-    """Websocket flood: connect, echo messages, reconnect (pyBotnet-style).
+    """Websocket flood: connect, echo messages, reconnect.
 
     The aiohttp session is cached per attack (connector + DNS reuse across
     reconnects) and each message is window-gated like an h2 stream, so the
@@ -711,7 +711,7 @@ def _register_tcp_methods() -> None:
                         return
                     except Exception:
                         pass  # fall through to connect churn
-                # connect-based churn (pyBotnet L4Async._send_tcp_async)
+                # connect-based churn (classic async TCP shape)
                 t0 = time.perf_counter()
                 try:
                     _reader, writer = await asyncio.open_connection(t.host, t.port)
@@ -783,7 +783,7 @@ async def _udp_socket(ctx: AttackContext) -> socket.socket:
 @method("UDP", persistent=True)
 async def udp_flood(ctx: AttackContext) -> None:
     """Datagram flood: one non-blocking sendto per unit, rate-gated
-    (pyBotnet L4Async._send_udp). Persistent so *sent* counts datagrams,
+    (classic async UDP shape). Persistent so *sent* counts datagrams,
     the token bucket actually limits the flood, and the engine's AIMD
     window tracks real worker pressure instead of one long-lived
     pseudo-request. ``burst`` datagrams per yield keeps per-datagram

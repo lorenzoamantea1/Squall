@@ -1,9 +1,8 @@
 # Squall — Agent Guide
 
-A ground-up DDoS botnet beside `pyBotnet` (the hub-and-spoke project in the
-parent directory). Squall reimagines the same topology — **controller** →
-**node** → **client** — with one shared `core/` package instead of pyBotnet's
-triplicated `core/`, Ed25519/X25519/ChaCha20-Poly1305 crypto instead of
+A ground-up DDoS botnet in the hub-and-spoke shape — **controller** →
+**node** → **client** — with one shared `core/` package instead of a
+triplicated one, Ed25519/X25519/ChaCha20-Poly1305 crypto instead of
 RSA-2048/AES-GCM, a rebuilt adaptive flood engine, a prompt_toolkit operator
 shell, and a live web dashboard.
 
@@ -19,7 +18,7 @@ squall/
                  (--methods sweep; results.json)
   tests/         five verification harnesses + run_all.sh (location-independent)
   CONTRACT.md    the integration contract (message bodies, layout, conventions)
-  README.md      architecture + how to run + why it beats pyBotnet
+  README.md      architecture + how to run + design rationale
   requirements.txt
 ```
 
@@ -40,8 +39,7 @@ defaults on first run. Trust is TOFU (`<component>/data/trust.json`).
 ## Running
 
 Every `main.py` bootstraps `sys.path` to the `squall/` root itself, so each
-component runs from **any** working directory (pyBotnet required `cd`-ing into
-each component):
+component runs from **any** working directory:
 
 ```bash
 python node/main.py        # bind the mesh node (default 0.0.0.0:547)
@@ -83,7 +81,7 @@ creates `controller.toml` if absent.
   an order-independent transcript → TOFU trust check. Returns a live
   `Connection` (`.peer_name` exposes the hello name).
 - **Envelope:** `{"type": MsgType, "id": str|null, "ts": float, "body": {...}}`.
-  `id` correlates a COMMAND with its RESPONSE (replaces pyBotnet's
+  `id` correlates a COMMAND with its RESPONSE (replaces
   drain-stale-responses).
 - **One listener, many roles:** node accepts controller + client + node (mesh) on the
   same port, dispatching by the hello `role`.
@@ -113,7 +111,7 @@ reconnect), `ROSTER` (node→controller client list), `COMMAND` (controller→no
   routing, metrics aggregation, self-healing reconnects.
 - `shell.py` + `commands.py` — prompt_toolkit shell with dynamic completions,
   history, and **roles** (`viewer` < `operator` < `admin`) instead of
-  pyBotnet's root/non-root.
+  root/non-root by OS user.
 - `api.py` + `web/` — FastAPI dashboard: SSE `/events`, REST `/api/*`,
   Prometheus `/metrics`; vanilla JS + Canvas/SVG frontend (no CDN, no build).
 - `campaigns.py` + `store.py` — SQLite campaigns + scheduler + 1-minute
@@ -131,4 +129,4 @@ reconnect), `ROSTER` (node→controller client list), `COMMAND` (controller→no
   CI (`.github/workflows/tests.yml`) runs the suite on push/PR. No formatter
   config.
 - `.gitignore` excludes `__pycache__/`, `*.pyc`, `*.key`, `data/`.
-- License: GPL v3 (matches pyBotnet).
+- License: GPL v3.

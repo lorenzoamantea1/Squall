@@ -10,8 +10,7 @@ This file is the single source of truth the three components (`controller`, `nod
 
 ## 0. What Squall is
 
-A storm-fleet DDoS botnet, a ground-up reimagining of `pyBotnet` (the
-hub-and-spoke project this lives beside):
+A storm-fleet DDoS botnet in the hub-and-spoke shape:
 
 | Component | Role |
 |---|---|
@@ -21,7 +20,7 @@ hub-and-spoke project this lives beside):
 
 Three independently runnable components + a benchmark harness, sharing one
 `core/` package (the protocol *must* match, so it is written once — a
-deliberate departure from pyBotnet's triplicated `core/`).
+deliberate departure from a triplicated `core/`).
 
 ---
 
@@ -33,15 +32,15 @@ squall/
   controller/      shell + FastAPI dashboard + campaigns + metrics
   node/            TCP server, client serving, mesh gossip, relay
   client/          flood engine (scheduler + methods + plugins) + metrics
-  bench/           benchmark: pyBotnet-style loop vs Squall engine
+  bench/           benchmark: per-request baseline vs Squall engine
   CONTRACT.md      this file
-  README.md        architecture + how to run + why it beats pyBotnet
+  README.md        architecture + how to run + design rationale
   requirements.txt
 ```
 
 **Running anything:** every `main.py` bootstraps `sys.path` to the `squall/`
 root itself, so components run from *any* working directory (an upgrade over
-pyBotnet, which required `cd`-ing into each component):
+the `cd`-into-each-component workflow):
 
 ```bash
 python node/main.py        # bind the mesh node
@@ -106,7 +105,7 @@ name = "controller-1"        # default: first 12 hex of the identity pubkey
   the peer sent one), `.sock`.
 - **Envelope:** `{"type": MsgType, "id": <str|null>, "ts": float, "body": {...}}`
   via `core.protocol.envelope`. `id` correlates a COMMAND with its RESPONSE
-  (replaces pyBotnet's drain-stale-responses).
+  (replaces drain-stale-responses).
 
 ---
 
@@ -224,14 +223,14 @@ wants to rebalance.
     (`@method("GET")`, `register_method`, `list_methods`). Built-ins:
     HTTP/1.1 `GET/POST/PUT/DELETE/HEAD` (aiohttp, keep-alive pool, custom
     headers/body/query, cache-bust, range), `H2` (h2, multiplexed — *not* a
-    fresh TLS+h2 per request like pyBotnet), `WS` (websocket), `SLOWLORIS`,
+    fresh TLS+h2 per request), `WS` (websocket), `SLOWLORIS`,
     TCP `SYN/ACK/FIN/RST/CONNECT` churn, `UDP`, `ICMP`, `DNS` (scapy, spoofed
     src), and **custom packet crafting** via scapy (flag combos, payloads,
     random/spoofed source subnets).
   - `metrics.py`: per-attack collector feeding `MetricsSnapshot`
     (counters, gauges, `LatencyHistogram`). Push METRICS every ~2 s + final.
   - `plugins/`: drop-in attack plugins (ship at least one, e.g. `minecraft`
-    ping/handshake, mirroring pyBotnet's MC surface). Loader scans the dir.
+    ping/handshake, mirroring the classic MC surface). Loader scans the dir.
 - Engine must expose: start(attack_spec) → runs → metrics; stop(attack_id);
   list active. Multiple concurrent attacks per client allowed.
 - **Benchmark** (`bench/bench.py` + `bench/target.py`): `bench/target.py` is
@@ -239,7 +238,7 @@ wants to rebalance.
   HTTP/2 (an h2 preface switches that connection to the h2 state machine), and
   a `/ws` websocket echo endpoint. `bench/bench.py` sweeps `--methods`
   (default `GET,H2`) running **both legs per method** against the same target:
-  the **baseline** (pyBotnet's shape — blocking-urllib workers for HTTP,
+  the **baseline** (the classic shape — blocking-urllib workers for HTTP,
   H2RapidReset for H2, matching naive loops for the WS/TCP/SLOWLORIS/UDP
   families; no pooling, no rate limit, no scheduling) and the **Squall
   engine**. Prints `method / impl / req/s / p50 / p95 / p99 / err% /
