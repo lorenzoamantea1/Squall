@@ -482,6 +482,12 @@ class NodeServer:
             if prev is not None and prev is not h and prev.alive:
                 self.log.warning(f"duplicate client_id '{cid}': "
                                  f"{prev.addr} vs {h.addr} — newest wins")
+                # Supersede: close the stale connection so its socket,
+                # keepalives and metrics stream die with it (the read loop
+                # then EOFs into _cleanup). Without this a restarted client
+                # with the same id leaves a pile of live duplicates.
+                prev.alive = False
+                prev.close()
             h.client_id = cid
             self._clients[cid] = h
         self._push_roster()

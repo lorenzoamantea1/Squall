@@ -261,6 +261,20 @@ class Mesh:
             peer.node_id = sender_id
             peer.last_gossip = time.time()
 
+            # The same node can be reachable under several keys: a
+            # configured dial (127.0.0.1:port), a gossip-learned one, a LAN
+            # report addr, an ephemeral inbound port. Before any of those
+            # keys diverge, merge every peer entry already carrying the same
+            # node_id into one peer so a physical pair never holds two
+            # entries (which churned: each duplicate dialed, died, retried).
+            if sender_id != self.name:
+                twin = next((q for q in self._peers.values()
+                             if q is not peer and q.node_id == sender_id),
+                            None)
+                if twin is not None:
+                    self._merge_peer(peer, twin)
+                    peer = twin
+
             # Canonicalise: inbound conns arrive on an ephemeral port; the
             # gossip "addr" field says where this node is really dialable.
             if (reported and reported != peer.dial_addr
@@ -273,7 +287,14 @@ class Mesh:
             for pa in body.get("peers") or []:
                 pa = str(pa).strip()
                 if (pa and pa not in self.server.self_addrs
-                        and pa != peer.dial_addr):
+                        and pa != peer.dial_addr
+                        # Same node under another host form (127.0.0.1 vs
+                        # LAN report addr) keeps its port: don't open a
+                        # second peer entry for it.
+                        and not any(q is not peer
+                                    and q.dial_addr.rsplit(":", 1)[-1]
+                                    == pa.rsplit(":", 1)[-1]
+                                    for q in self._peers.values())):
                     self._add_peer(pa, learned=True)
 
             # Merge the client map — newer ts wins; our own clients always win.
@@ -375,14 +396,7 @@ class Mesh:
         other = self._peers.get(addr)
         if other is not None and other is not peer:
             # Merge the ephemeral-keyed peer into the canonical one.
-            for c in peer.conns:
-                if c not in other.conns:
-                    other.conns.append(c)
-            peer.conns = []
-            if peer.node_id and not other.node_id:
-                other.node_id = peer.node_id
-            if not peer.learned:
-                other.learned = False
+            self._merge_peer(peer, other)
             target = other
         else:
             target = peer
@@ -395,6 +409,23 @@ class Mesh:
         for rec in self._learned.values():
             if rec["addr"] == old:
                 rec["addr"] = addr
+
+    def _merge_peer(self, peer: Peer, target: Peer) -> None:
+        """Move *peer*'s connections into *target* and drop *peer*'s entry.
+        Used when two peer keys turn out to be the same node (gossip node_id
+        match, or an ephemeral inbound key canonicalising onto a dial key)."""
+        for c in peer.conns:
+            if c not in target.conns:
+                target.conns.append(c)
+        peer.conns = []
+        if peer.node_id and not target.node_id:
+            target.node_id = peer.node_id
+        if not peer.learned:
+            target.learned = False
+        for k, v in list(self._peers.items()):
+            if v is peer:
+                del self._peers[k]
+                break
 
     def _try_connect(self, peer: Peer) -> None:
         addr = peer.dial_addr
@@ -462,6 +493,10 @@ class Mesh:
             clients += [{"client_id": cid, "node_id": rec["node_id"]}
                         for cid, rec in sorted(self._learned.items())]
             targets = [p.alive_conn() for p in self._peers.values()]
+            # Controllers follow the mesh too: they render its edges and
+            # answer `peers` in the topology view, and they are the only
+            # observer that sees the whole fleet.
+            targets += [h for h in list(self.server._controllers) if h.alive]
         env = envelope(MsgType.MESH, {
             "node_id": self.name,
             "addr": self.server.report_addr,

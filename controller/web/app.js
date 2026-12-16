@@ -127,10 +127,14 @@ function drawTopologyInto(svg, t) {
 
   const nodePos = {};
   const n = Math.max(nodes.length, 1);
+  // Node circles sit at the centre of each client fan's band (bands tile
+  // the usable width), so a fan always belongs to its own node and edge
+  // fans never hang off the canvas.
+  const bandW = (W - 2 * margin) / n;
   nodes.forEach((m, i) => {
     const x = nodes.length === 1
       ? W / 2
-      : margin + i * ((W - 2 * margin) / (n - 1));
+      : margin + bandW / 2 + i * ((W - 2 * margin - bandW) / (n - 1));
     nodePos[m.addr] = { x, y: nodeY, node: m };
   });
 
@@ -184,10 +188,20 @@ function drawTopologyInto(svg, t) {
     const p = nodePos[addr];
     if (!p) continue;
     const k = list.length;
-    const spacing = Math.min(96, (W - 2 * margin) / Math.max(k, 1));
+    // Every node owns a horizontal band: centring a 20-client fan on the
+    // node pushed the outer clients onto clamped canvas-edge stacks far
+    // from their node. A per-node band keeps attribution honest and the
+    // circles from overlapping; dense fans shrink + label by stride.
+    const bandW = (W - 2 * margin) / Math.max(nodes.length, 1);
+    // The band is centred on the node circle by construction above.
+    const x0 = p.x;
+    const spacing = Math.min(96, (bandW - 8) / Math.max(k, 1));
+    const r = Math.max(2.5, Math.min(7, spacing * 0.35));
+    const stride = spacing >= 40 ? 1 : Math.ceil(42 / Math.max(spacing, 4));
     list.forEach((c, j) => {
-      const x = Math.max(12, Math.min(W - 12,
-                                      p.x + (j - (k - 1) / 2) * spacing));
+      const x = Math.max(x0 - bandW / 2 + 6,
+                         Math.min(x0 + bandW / 2 - 6,
+                                  x0 + (j - (k - 1) / 2) * spacing));
       const y = clientY + 14 * Math.cos((j - (k - 1) / 2) * 0.5);
       const alive = p.node.connected;
       svg.appendChild(svgEl("line", {
@@ -196,17 +210,19 @@ function drawTopologyInto(svg, t) {
       }));
       const g = svgEl("g");
       g.appendChild(svgEl("circle", {
-        cx: x, cy: y, r: 7,
+        cx: x, cy: y, r,
         fill: "#0a0a0a",
         stroke: alive ? "#35c4dc" : "#4d4d4d", "stroke-width": 1.5,
       }));
-      const label = svgEl("text", {
-        x, y: y + 20, "text-anchor": "middle",
-        fill: alive ? "#7a7a7a" : "#5c5c5c", "font-size": 9.5,
-      });
-      const cid = c.client_id || "";
-      label.textContent = cid.length > 10 ? cid.slice(0, 9) + "…" : cid;
-      g.appendChild(label);
+      if (j % stride === 0) {
+        const label = svgEl("text", {
+          x, y: y + 20, "text-anchor": "middle",
+          fill: alive ? "#7a7a7a" : "#5c5c5c", "font-size": 9.5,
+        });
+        const cid = c.client_id || "";
+        label.textContent = cid.length > 10 ? cid.slice(0, 9) + "…" : cid;
+        g.appendChild(label);
+      }
       svg.appendChild(g);
     });
   }
@@ -252,9 +268,13 @@ function renderNodeCards() {
       text: m.connected ? "UP" : "DOWN",
     }));
     card.appendChild(head);
-    const row = (k, v) => card.appendChild(el("div", { class: "card-row" },
-      el("span", { class: "k", text: k }),
-      el("span", { class: "v", text: String(v) })));
+    const row = (k, v) => {
+      const vs = el("span", { class: "v", text: String(v) });
+      // Ellipsised values (mesh peer lists at fleet scale) get a tooltip.
+      if (String(v).length > 24) vs.title = String(v);
+      return card.appendChild(el("div", { class: "card-row" },
+        el("span", { class: "k", text: k }), vs));
+    };
     row("addr", m.addr);
     row("up for", m.connected && m.since ? fmtUptime(m.since) : "-");
     row("clients served", m.client_count ?? 0);
@@ -650,11 +670,22 @@ function pushMetrics(snap) {
   const now = Date.now() / 1000;
   const bytesTotal = (snap.bytes_in || 0) + (snap.bytes_out || 0);
   let bytesPerSec = 0;
+  // Merged snapshots arrive in bursts (one event per client, ~2s tick):
+  // adjacent events are milliseconds apart. Zeroing the rate on a tiny dt
+  // collapsed the EMA to 0 between ticks; instead hold the last rate and
+  // only re-sample on a spaced tick.
   if (ch.lastBytes) {
     const dt = now - ch.lastBytes.ts;
-    if (dt > 0.05) bytesPerSec = Math.max(0, (bytesTotal - ch.lastBytes.v) / dt);
+    if (dt > 0.5) {
+      bytesPerSec = Math.max(0, (bytesTotal - ch.lastBytes.v) / dt);
+      ch.lastBytes = { v: bytesTotal, ts: now };
+    } else {
+      bytesPerSec = ch.holdBps || 0;
+    }
+  } else {
+    ch.lastBytes = { v: bytesTotal, ts: now };
   }
-  ch.lastBytes = { v: bytesTotal, ts: now };
+  ch.holdBps = bytesPerSec;
   // the raw delta between ~2s ticks is spiky (burst-then-idle); plot a
   // lightly smoothed series instead
   const prevB = ch.bytes.length ? ch.bytes[ch.bytes.length - 1] : null;

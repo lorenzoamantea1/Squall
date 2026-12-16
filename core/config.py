@@ -172,7 +172,13 @@ class TrustStore:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         # Atomic: a crash mid-write must not leave a torn trust.json behind
         # (it is re-read on every start and silently ignored when corrupt).
-        tmp = self._path.with_suffix(self._path.suffix + ".tmp")
+        # The pid + nonce suffix matters whenever writers share one data
+        # directory (three mesh nodes, or several handler threads in one
+        # component): a fixed ".tmp" name lets the second writer's
+        # os.replace() fail with ENOENT once the first consumed the file.
+        tmp = self._path.with_suffix(
+            self._path.suffix
+            + f".tmp{os.getpid()}-{os.urandom(3).hex()}")
         tmp.write_text(
             json.dumps({"pins": self._pins, "by_addr": self._by_addr}, indent=2)
         )

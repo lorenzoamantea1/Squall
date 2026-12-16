@@ -715,6 +715,7 @@ button.mini:focus-visible { outline: 1px solid var(--ink-3); outline-offset: 1px
   color: var(--ink-4);
 }
 .detail-cell .v {
+  display: block;
   font-size: 13px;
   color: var(--ink);
   font-variant-numeric: tabular-nums;

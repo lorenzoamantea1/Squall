@@ -452,6 +452,12 @@ class Controller:
     def _handle_mesh(self, link: NodeLink, body: dict) -> None:
         node_id = body.get("node_id") or link.addr
         peers = body.get("peers") or []
+        # Peer keys can name the same node under another host form (LAN
+        # report addr vs the 127.0.0.1 addr we dial); the topology view
+        # matches edges by addr, so canonicalise onto known node addrs by
+        # port — same port, same node.
+        by_port = {a.rsplit(":", 1)[-1]: a for a in self._links}
+        peers = [by_port.get(a.rsplit(":", 1)[-1], a) for a in peers]
         mesh_clients = body.get("clients") or []
         link.peers = list(peers)
         link.load = float(body.get("load", 0.0) or 0.0)
