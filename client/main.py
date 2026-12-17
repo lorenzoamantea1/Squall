@@ -126,8 +126,16 @@ def main(argv: Optional[list[str]] = None) -> None:
         print(daemon.autostart(args.autostart))
         return
     if args.background and not daemon.is_background_child():
+        # Forward the original CLI overrides: the Windows branch re-execs
+        # this script in the child, which re-parses sys.argv — without
+        # this, --node/--name/--client-id/--debug would be lost. POSIX
+        # ignores extra_args (the closure runs the original args), and the
+        # child recognises itself via SQUALL_DAEMON, so a forwarded
+        # --background never forks twice.
+        extra = list(argv) if argv is not None else list(sys.argv[1:])
         try:
-            daemon.spawn_background(DATA_DIR, lambda: _main_body(args))
+            daemon.spawn_background(DATA_DIR, lambda: _main_body(args),
+                                    extra_args=extra)
         except RuntimeError as exc:
             print(f"error: {exc}", file=sys.stderr)
             raise SystemExit(1)
