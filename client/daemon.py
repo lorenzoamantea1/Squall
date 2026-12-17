@@ -220,29 +220,28 @@ def write_pid(pid_path: pathlib.Path) -> None:
 
 
 def remove_pid(pid_path: pathlib.Path) -> None:
+    """Unlink *pid_path* only when it names THIS process. A double-spawn
+    sibling's exit must not eat the pidfile a newer child has since
+    written (the old unconditional unlink deleted the service-managed
+    child's file, leaving the guard blind while it lived)."""
     try:
-        pid_path.unlink(missing_ok=True)
+        holder = pid_path.read_text().strip()
     except OSError:
-        pass
+        return                          # missing/unreadable — nothing to do
+    if holder == str(os.getpid()):
+        try:
+            pid_path.unlink()
+        except OSError:
+            pass
 
 
-def child_alive(data_dir: pathlib.Path, pid_name: str = "client.pid") -> bool:
-    """The single-instance guard: True when the recorded child pid is
-    alive. ``pidfile -> pid -> liveness``; a stale pidfile (killed child,
-    reused pid), this very process's own pid, or a malformed file all read
-    as not alive. ``spawn_background`` waits for the pid file to *exist*;
-    this checks it means *running* — so a bare run never spawns a second
-    child alongside a live one (e.g. the systemd service's)."""
-    pid_path = data_dir / pid_name
-    try:
-        pid = int(pid_path.read_text().strip())
-    except (OSError, ValueError):
-        return False
+def _pid_alive(pid: int) -> bool:
+    """Liveness probe: ``os.kill(pid, 0)`` on POSIX; the process table on
+    Windows (``os.kill(pid, 0)`` sends CTRL_C_EVENT there — ask via
+    OpenProcess/GetExitCodeProcess, like :func:`set_hidden`)."""
     if pid <= 0 or pid == os.getpid():
         return False
     if _IS_WINDOWS:
-        # os.kill(pid, 0) sends CTRL_C_EVENT on Windows (not a liveness
-        # probe) — ask the process table instead.
         try:
             import ctypes
             k32 = ctypes.windll.kernel32
@@ -264,6 +263,49 @@ def child_alive(data_dir: pathlib.Path, pid_name: str = "client.pid") -> bool:
     except OSError:
         return False
     return True
+
+
+def child_alive(data_dir: pathlib.Path, pid_name: str = "client.pid") -> bool:
+    """The single-instance guard: True when a child process is alive.
+
+    Primary: the pidfile — ``pidfile -> pid -> :func:`_pid_alive```; a
+    stale pidfile (killed child), this process's own pid or a malformed
+    file read no answer *from the file*. Fallback (Linux/systemd): when
+    the file carries no answer, ask the user service's MainPID
+    (``systemctl --user show -p MainPID -p FragmentPath <unit>`` —
+    best-effort through the timeout-protected :func:`_run_cmd`;
+    "0"/failure → not alive), so the guard stays correct under pidfile
+    loss (a sibling's exit used to eat the holder's file) and under
+    service-managed runs. The MainPID is trusted only when the manager's
+    fragment IS this install's unit path — another installation sharing
+    the unit name (a different HOME) must not answer for this data dir.
+    The XDG/Windows/source paths have no service to ask: pidfile or
+    not-alive, as before. ``spawn_background`` waits for the pid file to
+    *exist*; this checks it means *running* — so a bare run never spawns
+    a second child alongside a live one (e.g. the systemd service's)."""
+    pid_path = data_dir / pid_name
+    try:
+        pid = int(pid_path.read_text().strip())
+    except (OSError, ValueError):
+        pid = 0
+    if pid > 0 and pid != os.getpid():
+        return _pid_alive(pid)          # the file names a candidate — probe it
+    if _systemd_available():
+        r = _run_cmd(["systemctl", "--user", "show", "-p", "MainPID",
+                      "-p", "FragmentPath", _unit_name()])
+        main = 0
+        fragment = ""
+        for line in (r.stdout or "").splitlines():
+            if line.startswith("MainPID="):
+                try:
+                    main = int(line.split("=", 1)[1])
+                except ValueError:
+                    main = 0
+            elif line.startswith("FragmentPath="):
+                fragment = line.split("=", 1)[1].strip()
+        if main > 0 and fragment == str(_unit_path()) and _pid_alive(main):
+            return True
+    return False
 
 
 # -- encrypted log writer (background mode) -------------------------------------- #

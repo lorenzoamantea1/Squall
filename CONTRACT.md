@@ -297,7 +297,10 @@ wants to rebalance.
   `systemctl --user status/stop` tracks the real worker, not the
   exited spawner. A live child already satisfies "running": a bare run
   then no-ops (single instance — the pidfile is liveness-checked, so a
-  killed child's stale file never blocks a respawn); the install
+  killed child's stale file never blocks a respawn; under pidfile loss
+  the guard falls back to the systemd service's MainPID, and a child
+  removes the pidfile only when it names that child — a sibling's exit
+  never eats a newer holder's file); the install
   short-circuits with zero systemctl calls when the entry is installed,
   enabled and current, and a wedged user bus degrades to the
   best-effort warning instead of stalling the run.
