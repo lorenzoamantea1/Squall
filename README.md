@@ -22,8 +22,7 @@ web dashboard.
 ```
 
 > **Status:** every component is independently runnable. See
-> [Running](#running) and [AGENTS.md](AGENTS.md) / [CONTRACT.md](CONTRACT.md)
-> for the full contract.
+> [Running](#running) and [CONTRACT.md](CONTRACT.md) for the full contract.
 
 ---
 
@@ -182,8 +181,10 @@ double-clicked, from a shell, or launched by the startup entry —
 detaches into the hidden background with **no visible output** (the
 banner and the logs land in the encrypted `client.log`) and
 (re)installs the start-at-login entry (idempotent, self-healing: a moved
-executable or a wiped entry is restored by the next run), on both
-Windows (Run key) and Linux (systemd-user unit / XDG autostart).
+executable or a wiped entry is restored by the next run; a second bare
+run while a child is already running no-ops — single instance, the
+pidfile is liveness-checked), on both Windows (Run key) and Linux
+(systemd-user unit / XDG autostart).
 `--foreground` is the escape hatch (attached, visible output); explicit
 `--autostart` actions stay one-shot. The Linux unit is `Type=forking`
 with a `PIDFile`, so `systemctl --user status/stop` tracks the real
@@ -198,11 +199,13 @@ dashboard's REST API, `POST /api/clients/{id}/stop|detach|destroy`):
   node/controller connection and **keeps running** on its own; its last
   attack continues to completion and nothing is tracked. It ends only with
   the machine (kill or reboot — reboot + autostart re-registers it).
-- `destroy <client>` — disconnect and delete: ack, GOODBYE, then wipe the
-  data footprint (identity keys, trust, config, log, PID file, `vault.key`)
-  and, for packaged builds, the artifact itself (plus any container
-  sidecar). The next run regenerates a fresh identity — no traces left
-  behind.
+- `destroy <client>` — disconnect and delete: ack, GOODBYE, then remove
+  the start-at-login entry (unregistered without a stop job — the client
+  IS the service and is about to exit), wipe the data footprint (identity
+  keys, trust, config, log, PID file, `vault.key`) and, for packaged
+  builds, the artifact itself (plus any container sidecar). The next run
+  regenerates a fresh identity — and, for built clients, re-installs the
+  startup entry (the appliance self-heals) — no traces left behind.
 
 Less-trace defaults throughout: background mode, capped log, PID file and
 the autostart entry all live under the client's own data dir — and `destroy`
@@ -236,8 +239,8 @@ A packaged client tries to leave as few readable traces as possible:
 - **Migration**: a pre-change build's plaintext `<exe dir>/data` is copied
   and encrypted over on the first packaged run (best-effort, one-shot).
 - **Autostart naming + destroy**: entries use the resolved client name;
-  `destroy <client>` wipes the resolved data dir — including `vault.key` —
-  plus the artifact itself.
+  `destroy <client>` unregisters the entry, wipes the resolved data dir —
+  including `vault.key` — plus the artifact itself.
 - **Source-tree exception**: `client/data` stays visible and plaintext in a
   checkout — dev transparency; hiding + encryption apply to packaged runs.
 
@@ -416,7 +419,6 @@ squall/
   node/            main, server, mesh
   client/          main, worker, engine/, plugins/
   CONTRACT.md      integration contract — message bodies + conventions
-  AGENTS.md        agent guide
   README.md        this file
   requirements.txt
 ```

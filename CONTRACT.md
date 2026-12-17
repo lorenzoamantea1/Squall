@@ -327,14 +327,17 @@ wants to rebalance.
   (node/client ids, methods, campaign names, paths), history, styled prompt,
   live status. Commands: `connect`, `topology`, `clients`, `nodes`, `nodes
   mesh`, `attack start|stop|list|clear`, `campaign create|run|list|stop|
-  delete|enable|disable|clear`, `bench`, `build [out-dir] [backend] [--name=X]`,
-  `metrics`, `stopall`, `status`,
-  `trust`, `log`, `role`, `help`, `quit`. **Roles** (not root/non-root):
-  `viewer` < `operator` < `admin` (gated per command; default role from
-  `controller.toml`, override `--role`). `help` lists every command with
-  its one-line description + minimum role; `help <command>` shows the
-  full description — the listing derives from the handlers' docstrings
-  (first line = short description, the rest = the detail).
+  delete|enable|disable|clear`, `bench`, `build [out-dir] [backend]
+  [--name=X] [--node HOST:PORT]`, `metrics`, `stopall`, `stop`, `detach`,
+  `destroy`, `status`, `trust`, `log`, `role`, `help`, `quit`. **Roles**
+  (not root/non-root): `viewer` < `operator` < `admin` (gated per command;
+  default role from `controller.toml`, override `--role`). `help` lists
+  every command with its one-line description + minimum role; `help
+  <command>` shows the full description — the listing derives from the
+  handlers' docstrings (first line = short description, the rest = the
+  detail). The shell's `build` and `connect` re-read `controller.toml`
+  from disk on every invocation (the controller's own node links keep the
+  startup config).
 - `api.py`: **FastAPI + uvicorn** dashboard — `GET /` (serves `controller/web/`),
   `GET /events` (SSE: topology + metrics deltas + log lines),
   `GET /api/topology|clients|nodes|methods|attacks|campaigns|runs|logs|rollups`,
