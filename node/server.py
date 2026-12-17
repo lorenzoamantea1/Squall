@@ -420,7 +420,8 @@ class NodeServer:
 
         self.send_env(src, envelope(
             MsgType.ERROR,
-            {"message": f"no route to client '{target}'", "code": "no-route"},
+            {"message": f"no route to client '{target}'", "code": "no-route",
+             "attack_id": body.get("attack_id")},
             msg_id=env_id))
 
     # -- client side -------------------------------------------------------------------- #

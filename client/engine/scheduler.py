@@ -312,7 +312,12 @@ class Engine:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            loop = asyncio.get_event_loop()
+            # start() is async-only (see docstring); the old
+            # get_event_loop() fallback hit the 3.12+ implicit-creation
+            # deprecation and never fired in practice (every caller runs
+            # inside the worker's loop).
+            raise RuntimeError(
+                "Engine.start() needs a running event loop") from None
         attack = Attack(
             spec,
             method_spec,

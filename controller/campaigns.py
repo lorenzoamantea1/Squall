@@ -57,7 +57,8 @@ def parse_attack_spec(text: str) -> dict:
             raise ValueError(f"unknown attack option {key!r}")
         if positional >= 6:
             raise ValueError(f"too many attack spec tokens: {text!r}")
-        spec[("duration", "concurrency", "rate")[positional - 3]] = int(tok)
+        key = ("duration", "concurrency", "rate")[positional - 3]
+        spec[key] = float(tok) if key == "rate" else int(tok)
         positional += 1
     return spec
 
@@ -240,7 +241,7 @@ class CampaignManager:
                 method=spec.get("method", "GET"), url=spec.get("url", ""),
                 duration=int(spec.get("duration", 30)),
                 concurrency=int(spec.get("concurrency", 100)),
-                rate=int(spec.get("rate", 0)), started_ts=now,
+                rate=float(spec.get("rate", 0) or 0), started_ts=now,
             )
             try:
                 self.controller.send_command(
@@ -250,7 +251,7 @@ class CampaignManager:
                     url=spec.get("url", ""),
                     duration=int(spec.get("duration", 30)),
                     concurrency=int(spec.get("concurrency", 100)),
-                    rate=int(spec.get("rate", 0)),
+                    rate=float(spec.get("rate", 0) or 0),
                     on_response=self._run_hook(run_id),
                 )
             except Exception as exc:

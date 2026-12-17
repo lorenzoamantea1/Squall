@@ -188,7 +188,15 @@ class NodeLink:
                 env = conn.recv()
                 if env is None:
                     break  # EOF
-                self.ctrl._dispatch(self, env)
+                try:
+                    self.ctrl._dispatch(self, env)
+                except Exception:
+                    # A malformed frame must not kill the link thread for
+                    # good — mirror the node's pump guard (log + keep
+                    # reading; the contract's self-healing promise covers
+                    # bad *content*, not just bad transport).
+                    self.ctrl.log("warning",
+                                  f"node {self.addr}: bad frame {env!r}")
         finally:
             self.alive = False
             self.conn = None
@@ -413,11 +421,15 @@ class Controller:
 
     # -- inbound dispatch ------------------------------------------------------ #
     def _dispatch(self, link: NodeLink, env: dict) -> None:
+        if not isinstance(env, dict):
+            return  # non-dict frame: nothing to route
         try:
             t = mtype(env)
         except (KeyError, ValueError):
             return
         body = body_of(env)
+        if not isinstance(body, dict):
+            body = {}  # handlers index the body; coerce non-dicts
         if t == MsgType.ROSTER:
             self._handle_roster(link, body)
         elif t == MsgType.MESH:
@@ -454,10 +466,24 @@ class Controller:
         peers = body.get("peers") or []
         # Peer keys can name the same node under another host form (LAN
         # report addr vs the 127.0.0.1 addr we dial); the topology view
-        # matches edges by addr, so canonicalise onto known node addrs by
-        # port — same port, same node.
-        by_port = {a.rsplit(":", 1)[-1]: a for a in self._links}
-        peers = [by_port.get(a.rsplit(":", 1)[-1], a) for a in peers]
+        # matches edges by addr, so canonicalise onto known link addrs —
+        # exact match first, then same-port only when EXACTLY ONE link
+        # has that port. Same port alone is not evidence of "same node":
+        # every node defaults to the same port, and the old port-dict
+        # collapsed (and mis-mapped) every same-port peer onto whichever
+        # link iterated last.
+        known = set(self._links)
+        by_port: dict[str, list[str]] = {}
+        for a in known:
+            by_port.setdefault(a.rsplit(":", 1)[-1], []).append(a)
+
+        def _canon(a: str) -> str:
+            if a in known:
+                return a
+            cands = by_port.get(a.rsplit(":", 1)[-1], [])
+            return cands[0] if len(cands) == 1 else a
+
+        peers = [_canon(a) for a in peers]
         mesh_clients = body.get("clients") or []
         link.peers = list(peers)
         link.load = float(body.get("load", 0.0) or 0.0)
@@ -679,17 +705,21 @@ class Controller:
                      url: Optional[str] = None,
                      duration: Optional[int] = None,
                      concurrency: Optional[int] = None,
-                     rate: Optional[int] = None,
+                     rate: Optional[float] = None,
                      cmd: Optional[str] = None,
                      payload: Optional[str] = None,
                      args: Optional[dict] = None,
+                     options: Optional[dict] = None,
                      on_response: Optional[Callable[[dict], None]] = None,
                      ) -> str:
         """Send a COMMAND to the node serving *target_client*.
 
         Returns the envelope id (correlates the RESPONSE). For ``kind=
-        "attack"`` the attack_id defaults to the envelope id. ``on_response``
-        is invoked (with the RESPONSE body) when the client answers.
+        "attack"`` the attack_id defaults to the envelope id. ``options``
+        is the engine-side attack dict (burst/hold_ms/size/… — the worker
+        passes it to AttackSpec; the shell grammar does not expose it, the
+        API does). ``on_response`` is invoked (with the RESPONSE body)
+        when the client answers.
 
         ``target_client`` of ``all``/``*``/``""`` fans an attack out to every
         client in the roster: one shared attack_id, one COMMAND per client,
@@ -706,7 +736,9 @@ class Controller:
             body["url"] = url or ""
             body["duration"] = int(duration or 30)
             body["concurrency"] = int(concurrency or 100)
-            body["rate"] = int(rate or 0)
+            body["rate"] = float(rate or 0)
+            if options:
+                body["options"] = options
             targets = self.attack_targets(target_client)
             if not targets:
                 raise ControllerError("no clients connected to run the attack")

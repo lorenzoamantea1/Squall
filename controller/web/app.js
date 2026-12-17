@@ -10,7 +10,7 @@
 // dropdown always matches what the fleet actually accepts (plugins included).
 let METHODS = ["GET", "POST", "PUT", "DELETE", "HEAD", "H2", "WS",
                "SLOWLORIS", "SYN", "ACK", "FIN", "RST", "CONNECT",
-               "UDP", "ICMP", "DNS"];
+               "UDP", "ICMP", "DNS", "CUSTOM"];
 const MAX_POINTS = 120;
 const LOG_RING = 500;
 

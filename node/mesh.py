@@ -304,12 +304,15 @@ class Mesh:
                 pa = str(pa).strip()
                 if (pa and pa not in self.server.self_addrs
                         and pa != peer.dial_addr
-                        # Same node under another host form (127.0.0.1 vs
-                        # LAN report addr) keeps its port: don't open a
-                        # second peer entry for it.
+                        # Dedup on the FULL addr (either form a peer may
+                        # hold). The old port-only check dropped same-port
+                        # third peers — with every node on the default
+                        # port a gossiped peer was never dialled, and the
+                        # triangle degenerated into a chain. Same-node
+                        # other-host-form entries collapse via the
+                        # node_id twin merge above once gossip names it.
                         and not any(q is not peer
-                                    and q.dial_addr.rsplit(":", 1)[-1]
-                                    == pa.rsplit(":", 1)[-1]
+                                    and (q.dial_addr == pa or q.addr == pa)
                                     for q in self._peers.values())):
                     self._add_peer(pa, learned=True)
 

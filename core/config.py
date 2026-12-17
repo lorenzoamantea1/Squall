@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import threading
 import time
 import tomllib
 from pathlib import Path
@@ -120,7 +121,27 @@ def split_host_port(text: str) -> tuple[str, Optional[int]]:
 # TOFU trust store
 # --------------------------------------------------------------------------- #
 class TrustStore:
-    """Pins peer identities on first use (JSON-backed)."""
+    """Pins peer identities on first use (JSON-backed).
+
+    Thread-safe by design: ``verify`` runs concurrently from node accept
+    threads + the mesh thread (and the controller's link threads), so
+    every mutation and the save itself take ``self._lock`` — a dict
+    mutated mid-``json.dumps`` used to raise RuntimeError out of a narrow
+    catch in the server's inbound path and leak the socket.
+
+    Saves are debounced: a NEW pin saves immediately (pins are rare and
+    load-bearing); other churn (last_seen refreshes, addr remaps) is
+    batched by a daemon saver thread (:attr:`_SAVE_INTERVAL_S`) and by
+    :meth:`flush`. Worst case on a hard exit: last_seen up to one
+    interval stale — pins are never lost.
+    """
+
+    #: Debounce interval for non-pin churn (daemon saver thread).
+    _SAVE_INTERVAL_S = 2.0
+    #: Upper bound on by_addr entries: node-side trust.json would
+    #: otherwise grow one entry per client reconnect (ephemeral ports).
+    #: Oldest-by-pin-last_seen entries are dropped first.
+    _BY_ADDR_MAX = 256
 
     def __init__(self, path: Path, logger=None):
         # NB: no Path() wrap — keeps a client vault's Path-like façade
@@ -128,8 +149,11 @@ class TrustStore:
         # below then operates on the real files via __fspath__).
         self._path = Path(path) if isinstance(path, str) else path
         self._logger = logger
+        self._lock = threading.RLock()
         self._pins: dict[str, dict] = {}
         self._by_addr: dict[str, str] = {}
+        self._dirty = False
+        self._stop = threading.Event()
         if self._path.exists():
             try:
                 data = json.loads(self._path.read_text())
@@ -137,6 +161,20 @@ class TrustStore:
                 self._by_addr = data.get("by_addr", {})
             except (json.JSONDecodeError, OSError):
                 pass
+        self._saver = threading.Thread(
+            target=self._save_loop, name="trust-saver", daemon=True)
+        self._saver.start()
+
+    # -- persistence --------------------------------------------------------- #
+    def _save_loop(self) -> None:
+        while not self._stop.wait(self._SAVE_INTERVAL_S):
+            self.flush()
+
+    def flush(self) -> None:
+        """Persist pending churn now (no-op when clean)."""
+        with self._lock:
+            if self._dirty:
+                self._save_locked()
 
     @staticmethod
     def _key(id_pub: bytes) -> str:
@@ -146,35 +184,71 @@ class TrustStore:
         """TOFU-check a peer identity. Returns True if trusted/pinned."""
         key = self._key(id_pub)
         now = time.time()
-        rec = self._pins.get(key)
-        prev_addr = self._by_addr.get(addr)
-        if rec is None:
-            self._pins[key] = {
-                "role": role, "addr": addr,
-                "first_seen": now, "last_seen": now,
-            }
-            if self._logger:
-                self._logger.info(f"TOFU: pinned new {role} identity at {addr}")
-        elif prev_addr is not None and prev_addr != key:
-            # Same address, different identity — the classic MITM signal.
-            if self._logger:
-                self._logger.warning(
-                    f"TOFU: identity at {addr} CHANGED "
-                    f"({prev_addr[:10]}… -> {key[:10]}…) — possible MITM"
-                )
-        else:
-            rec["role"] = role
-            rec["last_seen"] = now
-        # Record the addr→identity mapping on *every* contact (including the
-        # first), otherwise the changed-identity warning fires one late.
-        self._by_addr[addr] = key
-        self._save()
-        return True
+        with self._lock:
+            rec = self._pins.get(key)
+            prev_addr = self._by_addr.get(addr)
+            if rec is None:
+                self._pins[key] = {
+                    "role": role, "addr": addr,
+                    "first_seen": now, "last_seen": now,
+                }
+                if prev_addr is not None and prev_addr != key:
+                    # Known address, new identity — key rotation (or
+                    # MITM). The contract promises a warning here; the
+                    # old code re-pinned silently because the fresh key
+                    # had no pin record yet.
+                    if self._logger:
+                        self._logger.warning(
+                            f"TOFU: identity at {addr} CHANGED "
+                            f"({prev_addr[:10]}… -> {key[:10]}…) — "
+                            f"possible key rotation or MITM"
+                        )
+                elif self._logger:
+                    self._logger.info(
+                        f"TOFU: pinned new {role} identity at {addr}")
+                self._dirty = True
+                self._save_locked()  # pins are rare + load-bearing
+            else:
+                if prev_addr is not None and prev_addr != key:
+                    # Same address, different identity — the MITM signal.
+                    if self._logger:
+                        self._logger.warning(
+                            f"TOFU: identity at {addr} CHANGED "
+                            f"({prev_addr[:10]}… -> {key[:10]}…) — "
+                            f"possible MITM"
+                        )
+                rec["role"] = role
+                rec["last_seen"] = now  # the warn branch used to skip this
+                self._dirty = True
+            # Record the addr→identity mapping on *every* contact (including
+            # the first), otherwise the changed-identity warning fires one
+            # late.
+            self._by_addr[addr] = key
+            self._prune_by_addr_locked()
+            return True
 
     def known(self, id_pub: bytes) -> bool:
-        return self._key(id_pub) in self._pins
+        with self._lock:
+            return self._key(id_pub) in self._pins
 
-    def _save(self) -> None:
+    def _prune_by_addr_locked(self) -> None:
+        """Bound by_addr (see _BY_ADDR_MAX): node-side trust.json would
+        grow one entry per client reconnect (ephemeral ports). Drop the
+        entries whose pins went stale first, then the oldest."""
+        excess = len(self._by_addr) - self._BY_ADDR_MAX
+        if excess <= 0:
+            return
+
+        def _ts(addr: str) -> float:
+            rec = self._pins.get(self._by_addr[addr]) or {}
+            return float(rec.get("last_seen", 0.0))
+
+        for addr in sorted(self._by_addr, key=_ts)[:excess]:
+            del self._by_addr[addr]
+
+    def _save_locked(self) -> None:
+        """Write trust.json atomically (caller holds the lock)."""
+        self._dirty = False
         self._path.parent.mkdir(parents=True, exist_ok=True)
         # Atomic: a crash mid-write must not leave a torn trust.json behind
         # (it is re-read on every start and silently ignored when corrupt).
@@ -191,4 +265,5 @@ class TrustStore:
         os.replace(tmp, self._path)
 
     def dump(self) -> dict:
-        return {"pins": dict(self._pins), "by_addr": dict(self._by_addr)}
+        with self._lock:
+            return {"pins": dict(self._pins), "by_addr": dict(self._by_addr)}

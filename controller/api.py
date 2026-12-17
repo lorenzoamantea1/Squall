@@ -3,12 +3,14 @@
 * ``GET /``            serves ``controller/web/index.html`` (static files mounted).
 * ``GET /events``      SSE (hand-rolled StreamingResponse + queue): topology
   updates, metrics pushes, attack changes, log lines.
-* ``GET /api/topology|clients|nodes|attacks|campaigns``  initial state.
-* ``GET /api/methods``     attack methods the fleet accepts.
-* ``POST /api/attacks/start|stop``  attack controls.
-* ``POST /api/clients/{id}/stop|detach|destroy``  per-client lifecycle.
-* ``GET /api/metrics?attack_id=``   latest snapshots.
+* ``GET /api/topology|clients|nodes|methods|attacks|campaigns|runs|metrics|
+  rollups|logs``  current state (``/api/metrics?attack_id=``: latest snapshots).
 * ``GET /metrics``     Prometheus text exposition (hand-rolled).
+* ``POST /api/attacks/start|stop|stop-all|clear``  attack controls —
+  ``start`` accepts the engine options dict (burst/hold_ms/size/…).
+* ``POST /api/clients/{id}/stop|detach|destroy``  per-client lifecycle.
+* ``POST /api/campaigns`` + ``campaigns/run|stop|toggle|delete``  campaign
+  management; ``POST /api/runs/clear`` + ``POST /api/logs/clear``.
 
 FastAPI/uvicorn are guarded imports: :func:`create_app` returns ``None`` when
 they are missing, so ``controller/main.py`` can run shell-only.
@@ -273,7 +275,8 @@ def create_app(controller, store, campaigns, config: dict):
                 url=body.get("url", ""),
                 duration=int(body.get("duration", 30)),
                 concurrency=int(body.get("concurrency", 100)),
-                rate=int(body.get("rate", 0)),
+                rate=float(body.get("rate", 0) or 0),
+                options=body.get("options"),
             )
         except ValueError as exc:
             return JSONResponse({"error": f"bad numeric field: {exc}"},

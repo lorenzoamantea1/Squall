@@ -198,7 +198,6 @@ class Shell:
 
     # -- loops --------------------------------------------------------------- #
     def _loop_prompt(self, session_prompt: bool) -> None:
-        from prompt_toolkit import PromptSession  # noqa: F401 (only if avail)
         session = self._session
         while not self._stop.is_set() and not self.processor.quit_requested:
             try:
