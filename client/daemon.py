@@ -1,28 +1,35 @@
-"""Client background service — daemonising + autostart (stdlib only).
+"""Client background service — daemonising, hidden data dir, autostart.
 
-Two halves of "the client should be hidden, running in the background,
-start at startup":
+Three halves of "the client should be hidden, running in the background,
+start at startup, leave fewer traces":
 
 * :func:`spawn_background` — detach from the terminal. POSIX: double fork
   (the child is orphaned to init) + ``os.setsid`` (no controlling
-  terminal), stdio redirected to ``data/client.log`` (rotated at ~1 MiB,
-  one ``.1`` kept); the child writes ``data/client.pid`` (removed on
-  exit) and the parent exits once that file exists. Windows: re-exec self
-  via ``subprocess`` with ``CREATE_NO_WINDOW | DETACHED_PROCESS`` and the
-  same log/PID handling. The child sees ``SQUALL_DAEMON=1``
+  terminal); Windows: re-exec self via ``subprocess`` with
+  ``CREATE_NO_WINDOW | DETACHED_PROCESS``. The child's stdio is piped
+  into an **encrypted** log writer (:func:`start_log_writer` — per-record
+  ChaCha20-Poly1305 lines in ``client.log``, rotated at ~1 MiB keeping
+  one ``.1``); the child writes ``client.pid`` (removed on exit) and the
+  parent exits once that file exists. The child sees ``SQUALL_DAEMON=1``
   (:func:`is_background_child`) so it never daemonises twice — the banner
   and the methods list land in the log, not the terminal.
+* :func:`resolve_data_dir` — where a packaged client keeps its data: the
+  user data dir (``$XDG_DATA_HOME/<name>`` / ``~/.local/share/<name>``,
+  ``%LOCALAPPDATA%\\<Display>``) when writable, else a hidden dir beside
+  the executable (``<exe dir>/.<name>``). Source trees keep the visible
+  plaintext ``client/data``.
 * :func:`autostart` — ``install``/``uninstall``/``status`` for
-  start-at-login: Windows writes the HKCU ``...\\CurrentVersion\\Run``
-  key; Linux writes a **systemd user** unit (when ``/run/systemd/system``
-  exists, with a ``loginctl enable-linger`` hint) else an XDG
-  ``~/.config/autostart`` desktop entry. Both point at the packaged
-  executable when the client is packaged (see :func:`packaged_executable`),
-  at ``python client/main.py`` otherwise.
+  start-at-login, named after the client (``hostworker.service`` /
+  ``hostworker.desktop`` / Run ``HostWorker``): Windows writes the HKCU
+  ``...\\CurrentVersion\\Run`` key; Linux writes a **systemd user** unit
+  (when ``/run/systemd/system`` exists, with a ``loginctl enable-linger``
+  hint) else an XDG ``~/.config/autostart`` desktop entry. Both point at
+  the packaged executable when the client is packaged (see
+  :func:`packaged_executable`), at ``python client/main.py`` otherwise.
 
-Lives in ``client/`` (layering: the controller never imports it) and
-imports nothing but the stdlib. Test seams: ``_IS_WINDOWS``,
-``_systemd_available``, ``_run_cmd``.
+Lives in ``client/`` (layering: the controller never imports it); uses
+the stdlib + :mod:`client.vault` (cryptography-backed). Test seams:
+``_IS_WINDOWS``, ``_systemd_available``, ``_run_cmd``.
 """
 from __future__ import annotations
 
@@ -30,25 +37,33 @@ import os
 import pathlib
 import subprocess
 import sys
+import threading
 import time
 from typing import Callable, Optional
+
+from client.vault import Vault, encrypt_record, load_or_create_key
 
 #: Set in the background child's environment (parent → child) so the child
 #: recognises itself and does not daemonise again.
 DAEMON_ENV = "SQUALL_DAEMON"
 
+#: Set by the zipapp bootstrap (honoured by :func:`packaged_executable`) so
+#: the payload recognises its own artifact.
+PACKAGED_ENV = "SQUALL_PACKAGED"
+
 LOG_MAX_BYTES = 1_048_576  # ~1 MiB; rotate keeping exactly one .1
 PID_TIMEOUT_S = 10.0       # the parent waits this long for the pid file
 
-UNIT_NAME = "squall-client.service"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-RUN_VALUE = "SquallClient"
-DESKTOP_NAME = "squall-client.desktop"
 
 _LINGER_HINT = ("hint: 'loginctl enable-linger $USER' keeps the client "
                 "running after you log out")
 
 _IS_WINDOWS = os.name == "nt"
+
+#: Display-name overrides (svchost-style camelCase for the default names).
+_DISPLAY_OVERRIDES = {"hostworker": "HostWorker",
+                      "squall-client": "SquallClient"}
 
 
 def is_background_child() -> bool:
@@ -56,12 +71,99 @@ def is_background_child() -> bool:
     return os.environ.get(DAEMON_ENV) == "1"
 
 
+# -- client name + data-dir resolution ------------------------------------------ #
+
+def client_name() -> str:
+    """The client's name for artifact/data/autostart naming: the packaged
+    executable's stem when built (``hostworker`` by default), else
+    ``squall-client`` (source-tree runs)."""
+    exe = packaged_executable()
+    if exe:
+        return pathlib.Path(exe).stem or "squall-client"
+    return "squall-client"
+
+
+def display_name(name: Optional[str] = None) -> str:
+    """Human form used by the Run value, the unit/desktop ``Name`` and the
+    Windows data dir (``hostworker`` → ``HostWorker``)."""
+    name = name or client_name()
+    if name in _DISPLAY_OVERRIDES:
+        return _DISPLAY_OVERRIDES[name]
+    return name[:1].upper() + name[1:]
+
+
+def set_hidden(path) -> None:
+    """FILE_ATTRIBUTE_HIDDEN on Windows (no-op elsewhere — dot-names hide
+    on Unix). Best-effort: never breaks a run."""
+    if not _IS_WINDOWS:
+        return
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        attrs = k32.GetFileAttributesW(str(path))
+        if attrs == 0xFFFFFFFF:      # INVALID_HANDLE_VALUE — gone
+            return
+        k32.SetFileAttributesW(str(path), attrs | 0x2)
+    except Exception:
+        pass
+
+
+def resolve_data_dir(name: Optional[str] = None) -> pathlib.Path:
+    """Where this client keeps its data:
+
+    1. **source tree** → ``client/data`` (visible, plaintext — dev mode);
+    2. **packaged** → the user data dir (``$XDG_DATA_HOME/<name>`` or
+       ``~/.local/share/<name>`` on Linux, ``%LOCALAPPDATA%\\<Display>``
+       on Windows) when it can be created and written;
+    3. else the **hidden fallback** beside the executable
+       (``<exe dir>/.<name>`` — dot-name on Unix, hidden attribute on
+       Windows) for read-only or portable installs (Program Files, USB).
+
+    Everything that hangs off the data dir (keys/, trust.json,
+    client.toml, client.log, client.pid, vault.key) follows this choice.
+    """
+    exe = packaged_executable()
+    if exe is None:                              # source tree
+        return pathlib.Path(__file__).resolve().parent / "data"
+    name = name or client_name()
+    if _IS_WINDOWS:
+        base = os.environ.get("LOCALAPPDATA") or str(
+            pathlib.Path.home() / "AppData" / "Local")
+        cand = pathlib.Path(base) / display_name(name)
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or str(
+            pathlib.Path.home() / ".local" / "share")
+        cand = pathlib.Path(base) / name
+    if _writable_dir(cand):
+        return cand
+    fallback = pathlib.Path(exe).resolve().parent / f".{name}"
+    fallback.mkdir(parents=True, exist_ok=True)
+    set_hidden(fallback)
+    return fallback
+
+
+def _writable_dir(path: pathlib.Path) -> bool:
+    """mkdir + probe: True when *path* is a writable directory."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f".squall-probe-{os.getpid()}"
+        probe.write_text("x")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
 # -- resolved self-location --------------------------------------------------- #
 
 def packaged_executable() -> Optional[str]:
     """This client's own executable for packaged builds (PyInstaller exe,
-    Nuitka binary, ``.pyz``); ``None`` when running from a source tree.
+    Nuitka binary, zipapp container — the bootstrap marks it via
+    ``SQUALL_PACKAGED``); ``None`` when running from a source tree.
     ``destroy`` deletes it; the autostart entries point at it."""
+    marked = os.environ.get(PACKAGED_ENV)
+    if marked:
+        return marked
     if getattr(sys, "frozen", False):          # PyInstaller
         return sys.executable
     if "__compiled__" in globals():            # Nuitka onefile/standalone
@@ -124,6 +226,114 @@ def remove_pid(pid_path: pathlib.Path) -> None:
         pass
 
 
+# -- encrypted log writer (background mode) -------------------------------------- #
+
+_LOG_WRITER: Optional[tuple] = None   # (thread, read_fd) — start/finish pair
+
+
+def start_log_writer(log_path: pathlib.Path) -> None:
+    """Route this process's stdio into an **encrypted** log file.
+
+    Creates a pipe, dups the write end onto stdin/stdout/stderr and starts
+    a daemon thread that appends **per-record** encrypted lines (each
+    record independently encrypted via :func:`client.vault.encrypt_record`,
+    so append-only works; rotation at ~1 MiB keeping one ``.1`` is
+    unchanged). The background child calls it (the POSIX grandchild does
+    so inside :func:`spawn_background`; the Windows re-exec from
+    ``client.main``); idempotent. :func:`finish_log_writer` drains it
+    before exit.
+    """
+    global _LOG_WRITER
+    if _LOG_WRITER is not None:
+        return
+    vault = Vault(load_or_create_key(log_path.parent / "vault.key"))
+    r_fd, w_fd = os.pipe()
+    os.dup2(w_fd, 0)
+    os.dup2(w_fd, 1)
+    os.dup2(w_fd, 2)
+    if w_fd > 2:
+        os.close(w_fd)
+    # Line-buffer the redirected streams: records hit the pipe (and the
+    # encrypted log) as they are printed, not at exit.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(line_buffering=True)
+        except (AttributeError, OSError, ValueError):
+            pass
+    thread = threading.Thread(
+        target=_log_writer_loop, args=(r_fd, log_path, vault),
+        name="squall-log", daemon=True)
+    _LOG_WRITER = (thread, r_fd)
+    thread.start()
+
+
+def finish_log_writer(timeout: float = 2.0) -> None:
+    """Drain the log writer: close the pipe ends, join the thread."""
+    global _LOG_WRITER
+    if _LOG_WRITER is None:
+        return
+    thread, r_fd = _LOG_WRITER
+    _LOG_WRITER = None
+    for fd in (0, 1, 2):          # every write end → the reader sees EOF
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    thread.join(timeout)
+    try:
+        os.close(r_fd)
+    except OSError:
+        pass
+
+
+def _log_writer_loop(r_fd: int, log_path: pathlib.Path, vault) -> None:
+    """Pipe → per-record encrypted lines in *log_path* (append-only)."""
+    buf = b""
+    fh = None
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = log_path.open("ab")
+    except OSError:
+        return
+    try:
+        while True:
+            chunk = os.read(r_fd, 65536)
+            if not chunk:
+                break
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                fh = _rotate_if_needed(fh, log_path)
+                # The record's own "\n" is inside the ciphertext; the
+                # file-level newline separates the base64 lines.
+                fh.write(encrypt_record(vault, line + b"\n") + b"\n")
+                fh.flush()
+            if buf.strip():
+                fh.write(encrypt_record(vault, buf) + b"\n")
+                fh.flush()
+                buf = b""
+    except OSError:
+        pass
+    finally:
+        if fh is not None:
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+
+def _rotate_if_needed(fh, log_path: pathlib.Path):
+    """Rotate before the next record when the cap is reached."""
+    try:
+        if log_path.exists() and log_path.stat().st_size >= LOG_MAX_BYTES:
+            fh.close()
+            rotate_log(log_path)
+            return log_path.open("ab")
+    except OSError:
+        pass
+    return fh
+
+
 # -- background (daemon) --------------------------------------------------------- #
 
 def spawn_background(data_dir: pathlib.Path, run: Callable[[], None], *,
@@ -133,14 +343,15 @@ def spawn_background(data_dir: pathlib.Path, run: Callable[[], None], *,
                      timeout: float = PID_TIMEOUT_S) -> None:
     """Run *run()* detached from the terminal; return once it is up.
 
-    POSIX: double fork + ``os.setsid``, stdio redirected to
-    ``data_dir/log_name``; the grandchild calls *run()* (which must write
-    ``data_dir/pid_name`` — :func:`client.main` does) and exits. Windows:
-    re-exec self hidden with ``CREATE_NO_WINDOW | DETACHED_PROCESS``,
-    stdio to the same log (the re-exec'd process takes the same *run*
-    path through ``main.py``; *run* itself is the POSIX grandchild's
-    entry). Either way the parent returns once the pid file exists, and
-    raises :exc:`RuntimeError` when the child never comes up.
+    POSIX: double fork + ``os.setsid``; the grandchild's stdio is piped
+    into the encrypted log writer (:func:`start_log_writer` — per-record
+    lines in ``data_dir/log_name``, rotated at ~1 MiB keeping one ``.1``)
+    and it calls *run()* (which must write ``data_dir/pid_name`` —
+    :func:`client.main` does) and exits. Windows: re-exec self hidden
+    with ``CREATE_NO_WINDOW | DETACHED_PROCESS``; the re-exec'd process
+    attaches the same encrypted writer from ``client.main``. Either way
+    the parent returns once the pid file exists, and raises
+    :exc:`RuntimeError` when the child never comes up.
     """
     data_dir.mkdir(parents=True, exist_ok=True)
     log_path = data_dir / log_name
@@ -150,12 +361,12 @@ def spawn_background(data_dir: pathlib.Path, run: Callable[[], None], *,
 
     if _IS_WINDOWS:
         flags = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
-        with open_log(log_path) as log:
-            subprocess.Popen(_self_cmd(extra_args or []),
-                             creationflags=flags,
-                             stdin=subprocess.DEVNULL,
-                             stdout=log, stderr=log,
-                             env=env, close_fds=True)
+        subprocess.Popen(_self_cmd(extra_args or []),
+                         creationflags=flags,
+                         stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL,
+                         env=env, close_fds=True)
         _wait_for_child(pid_path, timeout, log_path)
         _announce(pid_path, log_path)
         return
@@ -170,25 +381,22 @@ def spawn_background(data_dir: pathlib.Path, run: Callable[[], None], *,
     os.setsid()
     if os.fork() > 0:
         os._exit(0)
-    # Grandchild: stdio → the log (banner + methods land there, not the
-    # terminal), then the caller's flow.
+    # Grandchild: stdio → the encrypted log writer (banner + methods land
+    # there, not the terminal), then the caller's flow.
     sys.stdout.flush()
     sys.stderr.flush()
     os.environ[DAEMON_ENV] = "1"  # so client.main sees the background child
     # (the pid-file path keys off it)
-    log_fd = os.open(str(log_path),
-                     os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
-    os.dup2(log_fd, 0)
-    os.dup2(log_fd, 1)
-    os.dup2(log_fd, 2)
-    if log_fd > 2:
-        os.close(log_fd)
+    start_log_writer(log_path)
     try:
         run()
     finally:
         remove_pid(pid_path)
-        sys.stdout.flush()
-        sys.stderr.flush()
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except (OSError, ValueError):
+                pass
         os._exit(0)
 
 
@@ -213,6 +421,20 @@ def _announce(pid_path: pathlib.Path, log_path: pathlib.Path) -> None:
 
 
 # -- autostart -------------------------------------------------------------------- #
+
+#: The autostart entries are named after the client (hostworker.service /
+#: hostworker.desktop / Run HostWorker for the default name).
+def _unit_name() -> str:
+    return f"{client_name()}.service"
+
+
+def _run_value() -> str:
+    return display_name()
+
+
+def _desktop_name() -> str:
+    return f"{client_name()}.desktop"
+
 
 def autostart(action: str) -> str:
     """``install``/``uninstall``/``status`` — returns the report text.
@@ -242,8 +464,8 @@ def _win_install() -> str:
     cmd = autostart_command()
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
                             winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, cmd)
-    return f"autostart installed: HKCU\\{RUN_KEY} '{RUN_VALUE}' = {cmd}"
+        winreg.SetValueEx(key, _run_value(), 0, winreg.REG_SZ, cmd)
+    return f"autostart installed: HKCU\\{RUN_KEY} '{_run_value()}' = {cmd}"
 
 
 def _win_uninstall() -> str:
@@ -251,20 +473,20 @@ def _win_uninstall() -> str:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
                             winreg.KEY_ALL_ACCESS) as key:
-            winreg.DeleteValue(key, RUN_VALUE)
+            winreg.DeleteValue(key, _run_value())
     except FileNotFoundError:
-        return f"autostart not installed (no '{RUN_VALUE}' in HKCU Run)"
-    return f"autostart removed: HKCU\\{RUN_KEY} '{RUN_VALUE}'"
+        return f"autostart not installed (no '{_run_value()}' in HKCU Run)"
+    return f"autostart removed: HKCU\\{RUN_KEY} '{_run_value()}'"
 
 
 def _win_status() -> str:
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-            value, _ = winreg.QueryValueEx(key, RUN_VALUE)
+            value, _ = winreg.QueryValueEx(key, _run_value())
     except FileNotFoundError:
         return "autostart: not installed (HKCU Run key absent)"
-    return f"autostart: installed — HKCU Run '{RUN_VALUE}' = {value}"
+    return f"autostart: installed — HKCU Run '{_run_value()}' = {value}"
 
 
 # -- Linux: systemd user unit (preferred) ----------------------------------------- #
@@ -274,13 +496,13 @@ def _systemd_available() -> bool:
 
 
 def _unit_path() -> pathlib.Path:
-    return pathlib.Path.home() / ".config" / "systemd" / "user" / UNIT_NAME
+    return pathlib.Path.home() / ".config" / "systemd" / "user" / _unit_name()
 
 
 def _unit_text() -> str:
     return (
         "[Unit]\n"
-        "Description=Squall client (storm-fleet worker)\n"
+        f"Description={display_name()} (storm-fleet worker)\n"
         "\n"
         "[Service]\n"
         f"ExecStart={autostart_command()}\n"
@@ -311,7 +533,7 @@ def _systemd_install() -> str:
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text(_unit_text(), encoding="utf-8")
     _run_cmd(["systemctl", "--user", "daemon-reload"])
-    r = _run_cmd(["systemctl", "--user", "enable", "--now", UNIT_NAME])
+    r = _run_cmd(["systemctl", "--user", "enable", "--now", _unit_name()])
     lines = [f"autostart installed: {unit} (systemd --user)"]
     if r.returncode != 0:
         lines.append("note: 'systemctl --user enable --now' failed — the "
@@ -324,7 +546,7 @@ def _systemd_install() -> str:
 
 def _systemd_uninstall() -> str:
     unit = _unit_path()
-    _run_cmd(["systemctl", "--user", "disable", "--now", UNIT_NAME])
+    _run_cmd(["systemctl", "--user", "disable", "--now", _unit_name()])
     unit.unlink(missing_ok=True)
     _run_cmd(["systemctl", "--user", "daemon-reload"])
     return f"autostart removed: {unit} (systemd --user)"
@@ -332,7 +554,7 @@ def _systemd_uninstall() -> str:
 
 def _systemd_status() -> str:
     unit = _unit_path()
-    r = _run_cmd(["systemctl", "--user", "is-enabled", UNIT_NAME])
+    r = _run_cmd(["systemctl", "--user", "is-enabled", _unit_name()])
     state = r.stdout.strip() or (
         "unknown (systemctl user bus unavailable)" if r.returncode != 0
         else "enabled")
@@ -346,14 +568,14 @@ def _systemd_status() -> str:
 # -- Linux fallback: XDG autostart desktop entry ----------------------------------- #
 
 def _desktop_path() -> pathlib.Path:
-    return pathlib.Path.home() / ".config" / "autostart" / DESKTOP_NAME
+    return pathlib.Path.home() / ".config" / "autostart" / _desktop_name()
 
 
 def _desktop_text() -> str:
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
-        "Name=Squall Client\n"
+        f"Name={display_name()}\n"
         f"Exec={autostart_command()}\n"
         "Terminal=false\n"
         "X-GNOME-Autostart-enabled=true\n"

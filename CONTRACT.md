@@ -140,7 +140,8 @@ Per-client lifecycle kinds — the shell's `stop` / `detach` / `destroy` and
 exits gracefully (the request_stop path); `detach` keeps the client running
 standalone (GOODBYE reason `detach`, no reconnect — in-flight attacks finish,
 nothing is tracked until the machine ends it); `destroy` disconnects and
-wipes the client's data footprint — plus its own executable when packaged
+wipes the client's resolved data footprint (including the vault keyfile) —
+plus its own artifact (and any container sidecar) when packaged
 (GOODBYE reason `destroy`). `register` is the client's own first frame after
 handshake (node-side roster pinning), not a controller command.
 
@@ -254,6 +255,17 @@ wants to rebalance.
   - `plugins/`: drop-in attack plugins. The loader scans the dir at boot.
 - Engine must expose: start(attack_spec) → runs → metrics; stop(attack_id);
   list active. Multiple concurrent attacks per client allowed.
+- **Hidden footprint (packaged runs)**: the resolved data dir is the user
+  data dir (`$XDG_DATA_HOME/<name>` / `%LOCALAPPDATA%\HostWorker`), falling
+  back to a hidden `<exe dir>/.<name>` when read-only; persistent data
+  (identity, trust, config) + the background log are encrypted per file /
+  per record (ChaCha20-Poly1305 under a hidden 0600 keyfile —
+  `client/vault.py`). Source trees keep plaintext `client/data`.
+- **Build** (controller-side): `build [out-dir] [backend] [--name=X]` /
+  `--build-client [--client-name X]` — default `build/hostworker`; the
+  zipapp fallback is an encrypted container (plaintext bootstrap + the
+  encrypted zipapp payload embedded in it), runnable with plain
+  `python hostworker` and zero extra files.
 
 ### controller (`controller/`)
 - `controller.py`: connect to nodes (from `controller.toml` `nodes = [...]`), keep

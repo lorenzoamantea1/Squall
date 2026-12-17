@@ -100,20 +100,27 @@ The controller owns the build: it packages the flood client into a standalone
 executable so bots never need a Python environment of their own.
 
 ```bash
-python controller/main.py --build-client [--out dist] [--backend auto|pyinstaller|nuitka]
-build dist nuitka          # the same build from the operator shell
+python controller/main.py --build-client [--out build] [--client-name X] [--backend auto|pyinstaller|nuitka|zipapp]
+build build nuitka --name=mybot   # the same build from the operator shell
 ```
 
-The packager is your choice: `--backend pyinstaller|nuitka`, with `auto`
-(default) picking PyInstaller → Nuitka → zipapp, first one installed.
-PyInstaller is the fast route (~20s); Nuitka compiles to C and yields a
-smaller binary (~6min without ccache, and onefile on Linux needs `patchelf`).
-With neither installed the build falls back to a stdlib zipapp,
-`dist/squall-client.pyz`. The build is watchable: `[build]` phase lines plus
-the packager's own progress stream to stdout, ending in a summary (elapsed
-time + artifact size). Packaged artifacts keep identity, trust and config in
-`<artifact dir>/data` instead of `client/data`, so a bot's state travels with
-the binary.
+Default artifact name **hostworker** (svchost-style innocuous disguise),
+default output **build/** at the repo root; `--client-name` / `--name=X`
+override both the file name and the runtime naming (data dir, autostart
+entries — see *Hidden footprint* below). The packager is your choice:
+`--backend pyinstaller|nuitka|zipapp`, with `auto` (default) picking
+PyInstaller → Nuitka → zipapp, first one installed. PyInstaller is the fast
+route (~20s); Nuitka compiles to C and yields a smaller binary (~6min
+without ccache, and onefile on Linux needs `patchelf`). With neither
+installed the build falls back to a stdlib zipapp — an **encrypted
+container**: a plaintext bootstrap with the ChaCha20-Poly1305-encrypted
+zipapp payload embedded in it, which runs with plain `python hostworker`
+and zero extra files. The exes stay plaintext binaries (the OS must exec
+them directly) and get the hidden attribute on Windows; a future
+launcher-stub option could wrap them in the same container form — not
+built. The build is watchable: `[build]` phase lines plus the packager's
+own progress stream to stdout, ending in a summary (elapsed time + artifact
+size).
 
 ### Running the client in the background
 
@@ -129,20 +136,23 @@ python client/main.py --autostart uninstall
 
 `--background` (alias `--daemon`) detaches the process: on POSIX a double
 fork + `setsid` (orphaned to init, no controlling terminal) with all output
-redirected to `client/data/client.log` — rotated at ~1 MiB, one `.1` kept —
-and the PID written to `client/data/client.pid` (removed on exit); on
+redirected to the data dir's `client.log` — **encrypted per record** —
+rotated at ~1 MiB, one `.1` kept — and the PID written to `client.pid`
+(removed on exit); on
 Windows the client re-execs itself hidden (`CREATE_NO_WINDOW |
 DETACHED_PROCESS`) with the same log/PID handling. The banner and the
 methods list go to the log, not the terminal; the parent exits once the
 child is up.
 
-`--autostart install` registers start-at-login per OS: Windows writes the
-HKCU `...\CurrentVersion\Run` key (`SquallClient` = the executable); Linux
-writes a **systemd user** unit (`~/.config/systemd/user/squall-client.service`,
+`--autostart install` registers start-at-login per OS, named after the
+client (`hostworker.*` / `HostWorker` for the default name; `squall-client.*`
+/ `SquallClient` from a source tree): Windows writes the HKCU
+`...\CurrentVersion\Run` key (`HostWorker` = the executable); Linux writes a
+**systemd user** unit (`~/.config/systemd/user/hostworker.service`,
 `Restart=on-failure`, enabled `--now`) when systemd is present — with a
 `loginctl enable-linger` hint so it survives logout — else an XDG
-`~/.config/autostart/squall-client.desktop` entry. Both point at the
-packaged executable when the client is packaged, at `python client/main.py`
+`~/.config/autostart/hostworker.desktop` entry. Both point at the packaged
+executable when the client is packaged, at `python client/main.py`
 otherwise. `uninstall` reverses; `status` reports which mechanism is in
 place and its state.
 
@@ -156,13 +166,47 @@ dashboard's REST API, `POST /api/clients/{id}/stop|detach|destroy`):
   attack continues to completion and nothing is tracked. It ends only with
   the machine (kill or reboot — reboot + autostart re-registers it).
 - `destroy <client>` — disconnect and delete: ack, GOODBYE, then wipe the
-  data footprint (identity keys, trust, config, log, PID file) and, for
-  packaged builds, the executable itself. The next run regenerates a fresh
-  identity — no traces left behind.
+  data footprint (identity keys, trust, config, log, PID file, `vault.key`)
+  and, for packaged builds, the artifact itself (plus any container
+  sidecar). The next run regenerates a fresh identity — no traces left
+  behind.
 
 Less-trace defaults throughout: background mode, capped log, PID file and
 the autostart entry all live under the client's own data dir — and `destroy`
 leaves none of it.
+
+### Hidden footprint
+
+A packaged client tries to leave as few readable traces as possible:
+
+- **Name**: the artifact defaults to `hostworker` (svchost-style disguise;
+  `--client-name` / `build … --name=X` override). The name drives the data
+  dir and the autostart entries (`hostworker.service`, `hostworker.desktop`,
+  Run value `HostWorker`).
+- **Data location**: the user data dir — `$XDG_DATA_HOME/hostworker` else
+  `~/.local/share/hostworker/` (Linux), `%LOCALAPPDATA%\HostWorker\`
+  (Windows) — when it is writable. Read-only or portable installs (Program
+  Files, a USB stick) fall back to a hidden dir beside the executable
+  (`<exe dir>/.hostworker/` — dot-name on Unix, hidden attribute on
+  Windows): per-machine state instead of per-install state.
+- **Encryption**: identity keys, `trust.json`, `client.toml` and the
+  background log are encrypted per file with ChaCha20-Poly1305 under an
+  auto-generated 32-byte key in a hidden 0600 keyfile (`vault.key`) inside
+  the data area — zero config, headless-safe. The log is encrypted per
+  record, so append-only rotation keeps working. What this does *not*
+  protect: the keyfile itself (its protection is location + permissions,
+  not content), the exes' binaries (plaintext by necessity), and the
+  zipapp container's embedded build key (the payload is a container form,
+  not a secret — anyone with the file can unpack it). Tamper detection
+  comes free from the AEAD tag: corrupt records surface as markers/errors
+  instead of crashing the client.
+- **Migration**: a pre-change build's plaintext `<exe dir>/data` is copied
+  and encrypted over on the first packaged run (best-effort, one-shot).
+- **Autostart naming + destroy**: entries use the resolved client name;
+  `destroy <client>` wipes the resolved data dir — including `vault.key` —
+  plus the artifact itself.
+- **Source-tree exception**: `client/data` stays visible and plaintext in a
+  checkout — dev transparency; hiding + encryption apply to packaged runs.
 
 ---
 

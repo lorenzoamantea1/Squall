@@ -68,9 +68,10 @@ Squall controller commands
   campaign clear [name]              drop run history (all, or one
                                      campaign)                     (admin)
   bench [url] [duration=10]          quick benchmark attack             (operator)
-  build [out-dir] [pyinstaller|nuitka|auto]
+  build [out-dir] [pyinstaller|nuitka|zipapp|auto] [--name=X]
                                      package the client into an
-                                     executable (dist, auto backend) (operator)
+                                     executable (default build/ +
+                                     hostworker; --name overrides) (operator)
   metrics [attack_id]                latest metrics snapshot            (viewer)
   stopall                            stop every running attack           (operator)
   stop <client>                      shut a client down — graceful exit,
@@ -578,17 +579,28 @@ class CommandProcessor:
     def _cmd_build(self, args: list[str]) -> str:
         """Package the client into a standalone executable.
 
-        Usage: build [out-dir] [pyinstaller|nuitka|auto]
+        Usage: build [out-dir] [pyinstaller|nuitka|zipapp|auto] [--name=X]
+        (defaults: out-dir build, artifact name hostworker)
         """
-        from controller.build import build_client, resolve_backend
-        out = "dist"
+        from controller.build import NAME, build_client, resolve_backend
+        out = "build"
         backend = "auto"
-        for arg in args:
-            if arg.lower() in ("pyinstaller", "nuitka", "auto"):
-                backend = arg.lower()
+        name = NAME
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            low = arg.lower()
+            if low in ("pyinstaller", "nuitka", "zipapp", "auto"):
+                backend = low
+            elif low == "--name" and i + 1 < len(args):
+                name = args[i + 1]
+                i += 1
+            elif low.startswith("--name="):
+                name = arg.split("=", 1)[1]
             else:
                 out = arg
-        path = build_client(out, backend=backend)
+            i += 1
+        path = build_client(out, backend=backend, name=name)
         return f"built {path} ({resolve_backend(backend)})"
 
     def _cmd_status(self, args: list[str]) -> str:

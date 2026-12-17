@@ -77,12 +77,18 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--debug", action="store_true", help="debug logging")
     p.add_argument("--build-client", action="store_true",
                    help="package the client into a standalone executable and exit")
-    p.add_argument("--out", default="dist",
-                   help="build output directory for --build-client (default dist)")
-    p.add_argument("--backend", choices=["auto", "pyinstaller", "nuitka"],
+    p.add_argument("--out", default="build",
+                   help="build output directory for --build-client (default build)")
+    p.add_argument("--client-name", default="hostworker",
+                   help="artifact name for --build-client (default hostworker — "
+                        "svchost-style disguise; it also drives the data-dir "
+                        "and autostart naming at runtime)")
+    p.add_argument("--backend", choices=["auto", "pyinstaller", "nuitka",
+                                         "zipapp"],
                    default="auto",
                    help="packager for --build-client (default auto: "
-                        "pyinstaller → nuitka → zipapp)")
+                        "pyinstaller → nuitka → zipapp; zipapp is the "
+                        "deterministic stdlib build)")
     return p.parse_args(argv)
 
 
@@ -92,7 +98,8 @@ def main(argv=None) -> int:
 
     if args.build_client:
         from controller.build import build_client
-        path = build_client(args.out, backend=args.backend)
+        path = build_client(args.out, backend=args.backend,
+                            name=args.client_name)
         print(f"built {path}")
         return 0
 

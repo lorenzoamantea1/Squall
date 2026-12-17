@@ -69,7 +69,9 @@ def load_config(path: Path, defaults: dict) -> dict:
     Creates the file (with defaults) if it is missing, so the first run is
     self-configuring.
     """
-    path = Path(path)
+    # NB: no Path() wrap — a client vault's Path-like façade (Path-vaulted
+    # runs) must survive; everything else is already a Path.
+    path = Path(path) if isinstance(path, str) else path
     if path.exists():
         with path.open("rb") as fh:
             file_cfg = tomllib.load(fh)
@@ -82,7 +84,8 @@ def load_config(path: Path, defaults: dict) -> dict:
 
 
 def save_config(path: Path, cfg: dict) -> None:
-    Path(path).write_text(dump_toml(cfg))
+    path = Path(path) if isinstance(path, str) else path
+    path.write_text(dump_toml(cfg))
 
 
 # --------------------------------------------------------------------------- #
@@ -120,7 +123,10 @@ class TrustStore:
     """Pins peer identities on first use (JSON-backed)."""
 
     def __init__(self, path: Path, logger=None):
-        self._path = Path(path)
+        # NB: no Path() wrap — keeps a client vault's Path-like façade
+        # intact (reads decrypt, writes encrypt; the atomic tmp+replace
+        # below then operates on the real files via __fspath__).
+        self._path = Path(path) if isinstance(path, str) else path
         self._logger = logger
         self._pins: dict[str, dict] = {}
         self._by_addr: dict[str, str] = {}

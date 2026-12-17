@@ -261,18 +261,21 @@ class ClientWorker:
 
     def _teardown_destroy(self) -> None:
         """``destroy``: wipe this client's footprint — the data dir
-        (identity keys, trust, config, log, pid) and, for packaged builds,
-        the executable itself (best-effort: Windows marks a running exe for
-        pending delete; source-tree runs keep the data dir only). The next
-        run regenerates a fresh identity/config."""
+        (identity keys, trust, config, log, pid, ``vault.key``) and, for
+        packaged builds, the artifact itself plus any container sidecar
+        (``<name>.enc``; best-effort: Windows marks a running exe for
+        pending delete; source-tree runs keep the data dir only). The
+        next run regenerates a fresh identity/config."""
         self._logger.info("destroy — wiping data footprint")
         if self._data_dir is not None:
             shutil.rmtree(self._data_dir, ignore_errors=True)
         if self._self_path:
-            try:
-                os.remove(self._self_path)
-            except OSError:
-                pass
+            base = pathlib.Path(self._self_path)
+            for target in (base, base.with_name(base.name + ".enc")):
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     # -- serve loop ------------------------------------------------------------ #
     async def _serve(self, conn: Connection) -> None:

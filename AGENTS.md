@@ -15,6 +15,8 @@ squall/
   node/          TCP server, client serving, mesh gossip, relay
   client/        flood engine (scheduler + methods + plugins) + metrics
                  + daemon/autostart (client/daemon.py — background service)
+                 + footprint encryption (client/vault.py — hidden data dir
+                 + per-file vault)
   CONTRACT.md    the integration contract (message bodies, layout, conventions)
   README.md      architecture + how to run + design rationale
   requirements.txt
@@ -54,10 +56,16 @@ Mesh a second node: `python node/main.py --port 548 --peers 127.0.0.1:547
 peer's clients to it — but gossip warns about the clash).
 
 Package the client (controller owns the build): `python controller/main.py
---build-client [--out dist] [--backend auto|pyinstaller|nuitka]` or the shell
-`build [out-dir] [backend]` — auto picks pyinstaller → nuitka → zipapp, first
-installed; nuitka onefile on Linux needs `patchelf`. Packaged clients keep
-identity/trust/config beside the executable, not in `client/data`.
+--build-client [--out build] [--client-name X] [--backend
+auto|pyinstaller|nuitka|zipapp]` or the shell `build [out-dir] [backend]
+[--name=X]` — default artifact `build/hostworker` (svchost-style disguise);
+auto picks pyinstaller → nuitka → zipapp, first installed; nuitka onefile on
+Linux needs `patchelf`; the zipapp fallback is an encrypted container
+(plaintext bootstrap + the encrypted zipapp payload embedded in it),
+runnable with plain `python hostworker` and zero extra files. Packaged
+clients keep identity/trust/config/log in the user data dir (hidden fallback
+beside the executable when read-only), encrypted per file under a hidden
+0600 keyfile; source trees keep plaintext `client/data`.
 
 ## Protocol (in `core/`)
 
