@@ -340,7 +340,8 @@ def spawn_background(data_dir: pathlib.Path, run: Callable[[], None], *,
                      log_name: str = "client.log",
                      pid_name: str = "client.pid",
                      extra_args: Optional[list[str]] = None,
-                     timeout: float = PID_TIMEOUT_S) -> None:
+                     timeout: float = PID_TIMEOUT_S,
+                     quiet: bool = False) -> None:
     """Run *run()* detached from the terminal; return once it is up.
 
     POSIX: double fork + ``os.setsid``; the grandchild's stdio is piped
@@ -352,6 +353,10 @@ def spawn_background(data_dir: pathlib.Path, run: Callable[[], None], *,
     attaches the same encrypted writer from ``client.main``. Either way
     the parent returns once the pid file exists, and raises
     :exc:`RuntimeError` when the child never comes up.
+
+    *quiet* suppresses the parent's "backgrounded" announcement — the
+    built client's default run is silent (the appliance shape); the
+    failure path still speaks (stderr).
     """
     data_dir.mkdir(parents=True, exist_ok=True)
     log_path = data_dir / log_name
@@ -368,13 +373,15 @@ def spawn_background(data_dir: pathlib.Path, run: Callable[[], None], *,
                          stderr=subprocess.DEVNULL,
                          env=env, close_fds=True)
         _wait_for_child(pid_path, timeout, log_path)
-        _announce(pid_path, log_path)
+        if not quiet:
+            _announce(pid_path, log_path)
         return
 
     # POSIX: double fork — the grandchild belongs to init, not this shell.
     if os.fork() > 0:
         _wait_for_child(pid_path, timeout, log_path)
-        _announce(pid_path, log_path)
+        if not quiet:
+            _announce(pid_path, log_path)
         sys.stdout.flush()
         sys.stderr.flush()
         return  # the caller (client/main.py) exits 0 once the child is up
@@ -500,12 +507,17 @@ def _unit_path() -> pathlib.Path:
 
 
 def _unit_text() -> str:
+    # ExecStart double-forks (the parent exits once the child has written
+    # client.pid) — Type=forking + PIDFile make systemd track the real
+    # worker instead of the exited parent: status/stop/restart honest.
     return (
         "[Unit]\n"
         f"Description={display_name()} (storm-fleet worker)\n"
         "\n"
         "[Service]\n"
         f"ExecStart={autostart_command()}\n"
+        "Type=forking\n"
+        f"PIDFile={resolve_data_dir() / 'client.pid'}\n"
         "Restart=on-failure\n"
         "RestartSec=5\n"
         "\n"

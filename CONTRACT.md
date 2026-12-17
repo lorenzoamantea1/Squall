@@ -283,6 +283,16 @@ wants to rebalance.
   (identity, trust, config) + the background log are encrypted per file /
   per record (ChaCha20-Poly1305 under a hidden 0600 keyfile —
   `client/vault.py`). Source trees keep plaintext `client/data`.
+- **Appliance default (packaged runs)**: a bare run of the built client
+  detaches hidden — a *quiet* spawn, no visible output, the banner and
+  logs land in the encrypted `client.log` — and (re)installs the
+  start-at-login entry (idempotent, self-healing: a moved executable or
+  a wiped entry is restored by the next run), on both Windows (Run key)
+  and Linux (systemd-user / XDG). `--foreground` escapes to the
+  attached visible run; explicit `--autostart` actions stay one-shot.
+  The Linux unit is `Type=forking` + `PIDFile`, so
+  `systemctl --user status/stop` tracks the real worker, not the
+  exited spawner.
 - **Build** (controller-side): `build [out-dir] [backend] [--name=X]
   [--node HOST:PORT]` / `--build-client [--client-name X] [--node
   HOST:PORT]` — default `build/hostworker`; every build bakes the

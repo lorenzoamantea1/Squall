@@ -177,6 +177,18 @@ executable when the client is packaged, at `python client/main.py`
 otherwise. `uninstall` reverses; `status` reports which mechanism is in
 place and its state.
 
+A **built** client does this by default: a bare run of the artifact —
+double-clicked, from a shell, or launched by the startup entry —
+detaches into the hidden background with **no visible output** (the
+banner and the logs land in the encrypted `client.log`) and
+(re)installs the start-at-login entry (idempotent, self-healing: a moved
+executable or a wiped entry is restored by the next run), on both
+Windows (Run key) and Linux (systemd-user unit / XDG autostart).
+`--foreground` is the escape hatch (attached, visible output); explicit
+`--autostart` actions stay one-shot. The Linux unit is `Type=forking`
+with a `PIDFile`, so `systemctl --user status/stop` tracks the real
+worker rather than the exited spawner.
+
 The controller drives each client's lifecycle from the shell (and the
 dashboard's REST API, `POST /api/clients/{id}/stop|detach|destroy`):
 

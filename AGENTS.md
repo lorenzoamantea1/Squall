@@ -46,6 +46,8 @@ python node/main.py        # bind the mesh node (default 0.0.0.0:547)
 python client/main.py      # join a node (default 127.0.0.1:547)
 python client/main.py --background        # hidden background client
 python client/main.py --autostart install # start at login (Run key / systemd-user / XDG)
+# a BUILT client (hostworker) does both by default: a bare run = hidden
+# + autostart installed (self-healing); --foreground escapes to the run
 python controller/main.py  # operator shell + dashboard (default :8080)
 python controller/main.py --shell  # shell only
 python controller/main.py --api    # dashboard only

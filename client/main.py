@@ -5,6 +5,9 @@
     python client/main.py --node 10.0.0.5:547 --name client-7 --debug
     python client/main.py --background       # hidden, starts with the machine
     python client/main.py --autostart install
+    hostworker                               # a built client: hidden and
+                                             # starting with the machine,
+                                             # by default (no flags)
 
 The join target is an **ordered candidate list** (failover on connect
 error), merged from four layers, strongest wins:
@@ -36,6 +39,16 @@ until SIGINT/SIGTERM.
 ``--background`` (alias ``--daemon``) detaches from the terminal — see
 :mod:`client.daemon`; ``--autostart`` installs/removes/reports the
 start-at-login entry (Windows Run key / Linux systemd-user or XDG).
+
+**A built client defaults to the appliance shape**: a bare run (no
+flags) detaches into the hidden background — no visible output, the
+banner and logs land in the encrypted ``client.log`` — and (re)installs
+the start-at-login entry (idempotent, self-healing: a moved executable
+or a wiped entry is restored by the next run), on both Windows (Run
+key) and Linux (systemd-user unit / XDG autostart). ``--foreground``
+is the escape hatch (attached, visible output); explicit ``--autostart``
+actions stay one-shot.
+
 Packaged runs additionally encrypt the persistent data + log per file
 (ChaCha20-Poly1305 under a hidden 0600 keyfile — :mod:`client.vault`);
 source trees keep ``client/data`` plaintext.
@@ -244,6 +257,12 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
              "systemd-user unit / XDG autostart entry; status reports the "
              "mechanism + state",
     )
+    ap.add_argument(
+        "--foreground", dest="foreground", action="store_true",
+        help="run attached with visible output — the escape hatch from a "
+             "built client's hidden-background + autostart default (a "
+             "source tree runs in the foreground anyway)",
+    )
     return ap.parse_args(argv)
 
 
@@ -252,7 +271,25 @@ def main(argv: Optional[list[str]] = None) -> None:
     if args.autostart:
         print(daemon.autostart(args.autostart))
         return
-    if args.background and not daemon.is_background_child():
+    packaged = daemon.packaged_executable() is not None
+    # A built client is an appliance: hidden background run + start at
+    # boot by default (both platforms). --foreground escapes to the
+    # attached visible run; --background still forces the detach in a
+    # source tree (where the announcement prints, as before).
+    background = args.background or (packaged and not args.foreground)
+    if background and not daemon.is_background_child():
+        if packaged:
+            # (Re)install the start-at-login entry on every bare run —
+            # idempotent and self-healing (moved executable, renamed
+            # client, wiped entry: the next run restores them). An
+            # explicit --autostart wins for that invocation (one-shot,
+            # exits without running); the next bare run re-installs.
+            # Best-effort: never block the client on it.
+            try:
+                daemon.autostart("install")
+            except Exception as exc:
+                print(f"warning: autostart install failed: {exc}",
+                      file=sys.stderr)
         # Forward the original CLI overrides: the Windows branch re-execs
         # this script in the child, which re-parses sys.argv — without
         # this, --node/--name/--client-id/--debug would be lost. POSIX
@@ -262,7 +299,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         extra = list(argv) if argv is not None else list(sys.argv[1:])
         try:
             daemon.spawn_background(DATA_DIR, lambda: _main_body(args),
-                                    extra_args=extra)
+                                    extra_args=extra, quiet=packaged)
         except RuntimeError as exc:
             print(f"error: {exc}", file=sys.stderr)
             raise SystemExit(1)
