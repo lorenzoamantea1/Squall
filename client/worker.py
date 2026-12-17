@@ -18,8 +18,9 @@ Command dispatch (correlated via the envelope ``id``):
 * ``ping``    → PONG.
 * ``shutdown`` / ``detach`` / ``destroy`` → per-client lifecycle: graceful
   exit; standalone idle (no reconnect — in-flight attacks finish); or
-  disconnect + wipe the data footprint (and the packaged executable). The
-  GOODBYE reason matches; see :meth:`ClientWorker.run`.
+  disconnect + remove the startup entry + wipe the data footprint (and the
+  packaged executable). The GOODBYE reason matches; see
+  :meth:`ClientWorker.run`.
 
 Self-healing: exponential backoff + jitter on disconnect; a failed
 connect **fails over to the next candidate** (cycling through the list —
@@ -58,6 +59,8 @@ from core import (
 )
 
 from client.engine.scheduler import AttackSpec, Engine
+
+from client import daemon
 
 
 def _new_msg_id() -> str:
@@ -158,8 +161,8 @@ class ClientWorker:
         Exit modes — each says its GOODBYE reason on the way out:
         ``shutdown`` (request_stop, graceful), ``detach`` (then idle
         standalone until request_stop — no reconnect), ``destroy`` (then
-        wipe the data footprint and exit). ``detach``/``destroy`` skip the
-        reconnect backoff entirely.
+        remove the startup entry + wipe the data footprint and exit).
+        ``detach``/``destroy`` skip the reconnect backoff entirely.
         """
         self._stop = asyncio.Event()
         attempt = 0
@@ -290,13 +293,22 @@ class ClientWorker:
             await self._sleep_or_stop(0.5)
 
     def _teardown_destroy(self) -> None:
-        """``destroy``: wipe this client's footprint — the data dir
-        (identity keys, trust, config, log, pid, ``vault.key``) and, for
-        packaged builds, the artifact itself plus any container sidecar
-        (``<name>.enc``; best-effort: Windows marks a running exe for
-        pending delete; source-tree runs keep the data dir only). The
-        next run regenerates a fresh identity/config."""
+        """``destroy``: wipe this client's footprint — the startup entry
+        (Run key / systemd-user unit / XDG desktop; unregistered WITHOUT a
+        stop job, since this process IS the service and is about to exit),
+        the data dir (identity keys, trust, config, log, pid,
+        ``vault.key``) and, for packaged builds, the artifact itself plus
+        any container sidecar (``<name>.enc``; best-effort: Windows marks
+        a running exe for pending delete; source-tree runs keep the data
+        dir only). The next run regenerates a fresh identity/config — and,
+        for built clients, re-installs the startup entry on the next bare
+        run (the appliance self-heals)."""
         self._logger.info("destroy — wiping data footprint")
+        try:
+            self._logger.info(daemon.autostart("uninstall", stop=False))
+        except Exception as exc:   # best-effort — never block the wipe
+            self._logger.warning(
+                f"destroy — autostart uninstall failed: {exc}")
         if self._data_dir is not None:
             shutil.rmtree(self._data_dir, ignore_errors=True)
         if self._self_path:
