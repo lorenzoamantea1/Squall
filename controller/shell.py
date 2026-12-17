@@ -61,7 +61,11 @@ class _StormCompleter:
 
     def _pool(self, cmd: str, tokens: list[str],
                arg_index: int) -> list[str]:
-        """Which completion pool fits (cmd, tokens-so-far, next arg index)."""
+        """Which completion pool fits (cmd, tokens-so-far, index of the word
+        being completed within *tokens*). The caller passes ``arg_index - 1``
+        for it, so the first word after *cmd* arrives as index 0 — the
+        ``attack``/``campaign`` sub-branches see index 1 because *cmd*'s
+        sub-command occupies index 0 of *tokens*."""
         if cmd == "connect":
             return self._nodes()
         if cmd == "attack" and arg_index >= 1:
@@ -81,9 +85,9 @@ class _StormCompleter:
                     and arg_index == 1:
                 return self._campaigns()
             return []
-        if cmd == "nodes" and arg_index == 1:
+        if cmd == "nodes" and arg_index == 0:
             return ["mesh"]
-        if cmd == "bench" and arg_index == 1:
+        if cmd == "bench" and arg_index == 0:
             return self._paths()
         return []
 
@@ -125,6 +129,16 @@ class _StormCompleter:
         for cand in self._pool(cmd, tokens[1:], arg_index - 1):
             if cand.lower().startswith(cur.lower()) and cand != cur:
                 yield Completion(cand, start_position=start)
+
+    async def get_completions_async(self, document, complete_event):
+        # prompt_toolkit drives completion through this async form
+        # (Buffer.async_completer); the Completer base class wraps the sync
+        # generator for subclasses, but _StormCompleter is duck-typed on
+        # purpose — shell.py imports prompt_toolkit lazily so the module
+        # (and controller/main.py) work without it installed. Without this
+        # wrapper TAB completion crashes with AttributeError on pt 3.0.5x.
+        for completion in self.get_completions(document, complete_event):
+            yield completion
 
 
 class Shell:
