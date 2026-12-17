@@ -290,6 +290,16 @@ def main(argv: Optional[list[str]] = None) -> None:
             except Exception as exc:
                 print(f"warning: autostart install failed: {exc}",
                       file=sys.stderr)
+        # Single-instance guard (appliance semantics: "make sure it's
+        # running + at login" — if a child is already up, that's it). A
+        # live child — ours or the systemd service's — owns the pid file;
+        # spawning a second would contend for it, and the service's own
+        # ExecStart run (a bare run) exits 0 here instead of re-spawning.
+        # A stale pidfile (killed child, reused pid) reads as not alive.
+        # --foreground bypasses the guard: operator intent (the node's
+        # duplicate-client_id path absorbs the overlap).
+        if packaged and daemon.child_alive(DATA_DIR):
+            return
         # Forward the original CLI overrides: the Windows branch re-execs
         # this script in the child, which re-parses sys.argv — without
         # this, --node/--name/--client-id/--debug would be lost. POSIX

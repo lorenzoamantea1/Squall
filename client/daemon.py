@@ -226,6 +226,46 @@ def remove_pid(pid_path: pathlib.Path) -> None:
         pass
 
 
+def child_alive(data_dir: pathlib.Path, pid_name: str = "client.pid") -> bool:
+    """The single-instance guard: True when the recorded child pid is
+    alive. ``pidfile -> pid -> liveness``; a stale pidfile (killed child,
+    reused pid), this very process's own pid, or a malformed file all read
+    as not alive. ``spawn_background`` waits for the pid file to *exist*;
+    this checks it means *running* — so a bare run never spawns a second
+    child alongside a live one (e.g. the systemd service's)."""
+    pid_path = data_dir / pid_name
+    try:
+        pid = int(pid_path.read_text().strip())
+    except (OSError, ValueError):
+        return False
+    if pid <= 0 or pid == os.getpid():
+        return False
+    if _IS_WINDOWS:
+        # os.kill(pid, 0) sends CTRL_C_EVENT on Windows (not a liveness
+        # probe) — ask the process table instead.
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            h = k32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+            if not h:
+                return False
+            code = ctypes.c_ulong()
+            k32.GetExitCodeProcess(h, ctypes.byref(code))
+            k32.CloseHandle(h)
+            return code.value == 259    # STILL_ACTIVE
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True        # alive, just not ours to signal
+    except OSError:
+        return False
+    return True
+
+
 # -- encrypted log writer (background mode) -------------------------------------- #
 
 _LOG_WRITER: Optional[tuple] = None   # (thread, read_fd) — start/finish pair
@@ -443,11 +483,18 @@ def _desktop_name() -> str:
     return f"{client_name()}.desktop"
 
 
-def autostart(action: str) -> str:
+def autostart(action: str, stop: bool = True) -> str:
     """``install``/``uninstall``/``status`` — returns the report text.
 
     Windows: the HKCU Run key. Linux: a systemd user unit when
     ``/run/systemd/system`` exists, else an XDG autostart desktop entry.
+
+    ``uninstall``'s *stop* (systemd path only): ``True`` (default) also
+    stops the running service (``systemctl --user disable --now``); pass
+    ``False`` when the caller IS that service and is about to exit —
+    unregister without the stop job (a ``--now`` job would wait for this
+    very process, deadlocking the teardown). The Windows/XDG paths have
+    no running-service concept; *stop* is accepted and ignored there.
     """
     if _IS_WINDOWS:
         table = {"install": _win_install, "uninstall": _win_uninstall,
@@ -461,6 +508,8 @@ def autostart(action: str) -> str:
     if action not in table:
         raise ValueError(f"unknown autostart action {action!r} — "
                          f"choose from install, uninstall, status")
+    if action == "uninstall":
+        return table[action](stop)
     return table[action]()
 
 
@@ -469,13 +518,28 @@ def autostart(action: str) -> str:
 def _win_install() -> str:
     import winreg
     cmd = autostart_command()
+    value = _run_value()
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
+                            winreg.KEY_READ) as key:
+            try:
+                existing, _ = winreg.QueryValueEx(key, value)
+            except FileNotFoundError:
+                existing = None
+    except FileNotFoundError:
+        existing = None    # no Run key yet — install creates it
+    if existing == cmd:
+        # Idempotent short-circuit: the bare run must not re-write (or
+        # re-signal) anything when the entry already points here.
+        return (f"autostart already installed: "
+                f"HKCU\\{RUN_KEY} '{value}' = {cmd}")
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
                             winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, _run_value(), 0, winreg.REG_SZ, cmd)
-    return f"autostart installed: HKCU\\{RUN_KEY} '{_run_value()}' = {cmd}"
+        winreg.SetValueEx(key, value, 0, winreg.REG_SZ, cmd)
+    return f"autostart installed: HKCU\\{RUN_KEY} '{value}' = {cmd}"
 
 
-def _win_uninstall() -> str:
+def _win_uninstall(stop: bool = True) -> str:   # *stop* unused (no service)
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
@@ -526,9 +590,20 @@ def _unit_text() -> str:
     )
 
 
-def _run_cmd(argv: list[str]) -> subprocess.CompletedProcess:
-    """systemctl/loginctl helper — a test seam (fake it on a headless box)."""
-    return subprocess.run(argv, capture_output=True, text=True)
+def _run_cmd(argv: list[str], timeout: float = 15.0
+             ) -> subprocess.CompletedProcess:
+    """systemctl/loginctl helper — a test seam (fake it on a headless box).
+
+    A wedged user bus must not stall the run (``enable --now`` can wait
+    on this very process under ``Type=forking``): on timeout, report a
+    failed CompletedProcess so callers degrade to their best-effort
+    warnings instead of blocking."""
+    try:
+        return subprocess.run(argv, capture_output=True, text=True,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            argv, 1, "", f"timed out after {timeout:g}s")
 
 
 def _linger_enabled() -> Optional[bool]:
@@ -542,8 +617,26 @@ def _linger_enabled() -> Optional[bool]:
 
 def _systemd_install() -> str:
     unit = _unit_path()
+    wants = unit.parent / "default.target.wants" / unit.name
+    text = _unit_text()
+    if unit.exists() and wants.exists():
+        try:
+            current = unit.read_text(encoding="utf-8")
+        except OSError:
+            current = None
+        if current == text:
+            # Idempotent short-circuit: installed AND enabled AND current
+            # — zero systemctl calls (a bare run under Type=forking must
+            # not wait on 'enable --now', whose start job is this very
+            # run's fork). A stale unit (moved executable / renamed
+            # client) is refreshed in place — the wants symlink already
+            # enables it, so no --now stall.
+            return f"autostart already installed: {unit} (systemd --user)"
+        unit.write_text(text, encoding="utf-8")
+        _run_cmd(["systemctl", "--user", "daemon-reload"])
+        return f"autostart updated: {unit} (systemd --user)"
     unit.parent.mkdir(parents=True, exist_ok=True)
-    unit.write_text(_unit_text(), encoding="utf-8")
+    unit.write_text(text, encoding="utf-8")
     _run_cmd(["systemctl", "--user", "daemon-reload"])
     r = _run_cmd(["systemctl", "--user", "enable", "--now", _unit_name()])
     lines = [f"autostart installed: {unit} (systemd --user)"]
@@ -556,9 +649,12 @@ def _systemd_install() -> str:
     return "\n".join(lines)
 
 
-def _systemd_uninstall() -> str:
+def _systemd_uninstall(stop: bool = True) -> str:
     unit = _unit_path()
-    _run_cmd(["systemctl", "--user", "disable", "--now", _unit_name()])
+    argv = ["systemctl", "--user", "disable"]
+    if stop:
+        argv.append("--now")
+    _run_cmd(argv + [_unit_name()])
     unit.unlink(missing_ok=True)
     _run_cmd(["systemctl", "--user", "daemon-reload"])
     return f"autostart removed: {unit} (systemd --user)"
@@ -596,12 +692,20 @@ def _desktop_text() -> str:
 
 def _desktop_install() -> str:
     path = _desktop_path()
+    text = _desktop_text()
+    if path.exists():
+        try:
+            current = path.read_text(encoding="utf-8")
+        except OSError:
+            current = None
+        if current == text:
+            return f"autostart already installed: {path} (XDG autostart)"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(_desktop_text(), encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
     return f"autostart installed: {path} (XDG autostart)"
 
 
-def _desktop_uninstall() -> str:
+def _desktop_uninstall(stop: bool = True) -> str:  # *stop* unused
     path = _desktop_path()
     if path.exists():
         path.unlink()

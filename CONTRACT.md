@@ -145,10 +145,13 @@ Per-client lifecycle kinds — the shell's `stop` / `detach` / `destroy` and
 `{"kind": …, "status": "ok", "client_id": …}` and then diverge: `shutdown`
 exits gracefully (the request_stop path); `detach` keeps the client running
 standalone (GOODBYE reason `detach`, no reconnect — in-flight attacks finish,
-nothing is tracked until the machine ends it); `destroy` disconnects and
-wipes the client's resolved data footprint (including the vault keyfile) —
-plus its own artifact (and any container sidecar) when packaged
-(GOODBYE reason `destroy`). `register` is the client's own first frame after
+nothing is tracked until the machine ends it); `destroy` disconnects,
+removes the client's startup entry (Run key / systemd-user unit / XDG
+desktop — unregistered *without* a stop job, since the client IS the
+service and is about to exit) and wipes its resolved data footprint
+(including the vault keyfile) — plus its own artifact (and any container
+sidecar) when packaged (GOODBYE reason `destroy`). `register` is the
+client's own first frame after
 handshake — `COMMAND{"kind": "register", "client_id": …}`: the node learns
 the client_id there, pushes ROSTER, and does *not* relay it; it acks with
 `RESPONSE{"status": "ok", "client_id": …, "node_id": …}` (echoing the
@@ -292,7 +295,12 @@ wants to rebalance.
   attached visible run; explicit `--autostart` actions stay one-shot.
   The Linux unit is `Type=forking` + `PIDFile`, so
   `systemctl --user status/stop` tracks the real worker, not the
-  exited spawner.
+  exited spawner. A live child already satisfies "running": a bare run
+  then no-ops (single instance — the pidfile is liveness-checked, so a
+  killed child's stale file never blocks a respawn); the install
+  short-circuits with zero systemctl calls when the entry is installed,
+  enabled and current, and a wedged user bus degrades to the
+  best-effort warning instead of stalling the run.
 - **Build** (controller-side): `build [out-dir] [backend] [--name=X]
   [--node HOST:PORT]` / `--build-client [--client-name X] [--node
   HOST:PORT]` — default `build/hostworker`; every build bakes the
