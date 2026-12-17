@@ -6,6 +6,7 @@
 * ``GET /api/topology|clients|nodes|attacks|campaigns``  initial state.
 * ``GET /api/methods``     attack methods the fleet accepts.
 * ``POST /api/attacks/start|stop``  attack controls.
+* ``POST /api/clients/{id}/stop|detach|destroy``  per-client lifecycle.
 * ``GET /api/metrics?attack_id=``   latest snapshots.
 * ``GET /metrics``     Prometheus text exposition (hand-rolled).
 
@@ -318,6 +319,33 @@ def create_app(controller, store, campaigns, config: dict):
         except Exception as exc:
             return {"error": str(exc)}
         return {"id": msg_id, "attacks": controller.attacks()}
+
+    # -- per-client lifecycle ---------------------------------------------------- #
+    # Endpoints only (no dashboard buttons yet): fire the kind at one client
+    # and hand back the envelope id — same non-blocking shape as attack start;
+    # the roster/SSE feed reflects the outcome.
+    def _client_action(client_id: str, kind: str, word: str) -> dict:
+        try:
+            msg_id = controller.send_command(client_id, kind)
+        except Exception as exc:
+            return {"error": str(exc)}
+        log.info(f"api: {word} → {client_id} (id {msg_id})")
+        return {"id": msg_id, "client_id": client_id, "action": word}
+
+    @app.post("/api/clients/{client_id}/stop")
+    def api_client_stop(client_id: str):
+        """Shut one client down (graceful exit)."""
+        return _client_action(client_id, "shutdown", "stop")
+
+    @app.post("/api/clients/{client_id}/detach")
+    def api_client_detach(client_id: str):
+        """Detach one client (standalone; keeps running)."""
+        return _client_action(client_id, "detach", "detach")
+
+    @app.post("/api/clients/{client_id}/destroy")
+    def api_client_destroy(client_id: str):
+        """Destroy one client (disconnect + delete its footprint)."""
+        return _client_action(client_id, "destroy", "destroy")
 
     # -- Prometheus --------------------------------------------------------------- #
     @app.get("/metrics")

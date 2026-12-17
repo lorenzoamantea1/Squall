@@ -2,8 +2,8 @@
 
 Parse + dispatch: ``connect``, ``topology``, ``clients``, ``nodes``,
 ``nodes mesh``, ``attack start|stop|list``, ``campaign create|run|list|stop``,
-``bench``, ``metrics``, ``stopall``, ``status``, ``trust``, ``log``, ``help``,
-``quit``.
+``bench``, ``metrics``, ``stopall``, ``stop``/``detach``/``destroy``
+(per-client lifecycle), ``status``, ``trust``, ``log``, ``help``, ``quit``.
 
 Role gating: ``viewer`` < ``operator`` < ``admin``. Each command declares its
 minimum role; the processor rejects below it.
@@ -40,8 +40,8 @@ ATTACK_METHODS = [
 #: inline in shell.py and could drift).
 COMMAND_WORDS = (
     "connect", "topology", "clients", "nodes", "attack", "campaign",
-    "bench", "metrics", "stopall", "status", "trust", "log", "role",
-    "help", "quit",
+    "bench", "build", "metrics", "stopall", "stop", "detach", "destroy",
+    "status", "trust", "log", "role", "help", "quit",
 )
 
 HELP_TEXT = """\
@@ -73,6 +73,15 @@ Squall controller commands
                                      executable (dist, auto backend) (operator)
   metrics [attack_id]                latest metrics snapshot            (viewer)
   stopall                            stop every running attack           (operator)
+  stop <client>                      shut a client down — graceful exit,
+                                     it leaves the fleet until the next
+                                     startup/autostart                   (operator)
+  detach <client>                    client goes standalone: drops the node
+                                     connection, KEEPS RUNNING; its last
+                                     attack finishes, nothing tracked     (operator)
+  destroy <client>                   client disconnects and deletes itself:
+                                     data footprint (keys, trust, config,
+                                     log, pid) + its own executable       (admin)
   status                             one-line fleet status               (viewer)
   trust                              show pinned identities             (viewer)
   log [n]                            last n log lines (default 20)      (viewer)
@@ -92,6 +101,9 @@ _GATING = {
     "campaign": "viewer",
     "bench": "operator",
     "stopall": "operator",
+    "stop": "operator",
+    "detach": "operator",
+    "destroy": "admin",
     "build": "operator",
     "status": "viewer",
     "metrics": "viewer",
@@ -168,6 +180,9 @@ class CommandProcessor:
             "build": self._cmd_build,
             "metrics": self._cmd_metrics,
             "stopall": self._cmd_stopall,
+            "stop": self._cmd_stop_client,
+            "detach": self._cmd_detach_client,
+            "destroy": self._cmd_destroy_client,
             "status": self._cmd_status,
             "trust": self._cmd_trust,
             "log": self._cmd_log,
@@ -521,6 +536,44 @@ class CommandProcessor:
         if n:
             return f"stop-all: {n} attack(s) told to stop"
         return "(no running attacks)"
+
+    # -- per-client lifecycle ---------------------------------------------------- #
+    def _cmd_stop_client(self, args: list[str]) -> str:
+        """Shut one client down: graceful exit (GOODBYE) — it leaves the
+        fleet until the next startup/autostart."""
+        return self._client_action(args, "stop", "shutdown")
+
+    def _cmd_detach_client(self, args: list[str]) -> str:
+        """Detach one client: it drops the node/controller connection and
+        KEEPS RUNNING standalone — its last attack continues to completion,
+        nothing is tracked. Ends only with the machine (kill or reboot;
+        reboot + autostart re-registers it)."""
+        return self._client_action(args, "detach", "detach")
+
+    def _cmd_destroy_client(self, args: list[str]) -> str:
+        """Destroy one client: disconnect + delete itself — data footprint
+        (keys, trust, config, log, pid) and, for packaged builds, its own
+        executable. The next run regenerates a fresh identity."""
+        return self._client_action(args, "destroy", "destroy")
+
+    def _client_action(self, args: list[str], word: str, kind: str) -> str:
+        """Shared stop/detach/destroy body: route *kind* to one client
+        (exact roster client_id, like ``attack``'s <client>) and wait for
+        its ack — the ``attack stop`` pattern."""
+        if not args:
+            return f"usage: {word} <client_id>"
+        client_id = args[0]
+        try:
+            msg_id = self.controller.send_command(client_id, kind)
+        except Exception as exc:
+            return f"error: {exc}"
+        body = self.controller.wait(msg_id, timeout=10)
+        if body is None:
+            return f"{word} {client_id}: sent, no confirmation yet"
+        status = body.get("status", "?")
+        if status == "ok":
+            return f"{word} {client_id}: ok"
+        return f"{word} {client_id}: {status} ({body.get('error', '?')})"
 
     def _cmd_build(self, args: list[str]) -> str:
         """Package the client into a standalone executable.

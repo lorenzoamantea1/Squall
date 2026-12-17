@@ -3,11 +3,17 @@
 
     python client/main.py                    # join 127.0.0.1:547
     python client/main.py --node 10.0.0.5:547 --name client-7 --debug
+    python client/main.py --background       # hidden, starts with the machine
+    python client/main.py --autostart install
 
 Bootstraps ``sys.path`` to the ``squall/`` root, loads
 ``client/data/client.toml`` (auto-created), the Ed25519 identity in
 ``client/data/keys/`` and the TOFU trust store, loads attack plugins, builds
 the engine + worker and runs until SIGINT/SIGTERM.
+
+``--background`` (alias ``--daemon``) detaches from the terminal — see
+:mod:`client.daemon`; ``--autostart`` installs/removes/reports the
+start-at-login entry (Windows Run key / Linux systemd-user or XDG).
 """
 from __future__ import annotations
 
@@ -16,6 +22,7 @@ import asyncio
 import pathlib
 import signal
 import sys
+from typing import Optional
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -27,6 +34,7 @@ from core import (  # noqa: E402
     split_host_port,
 )
 
+from client import daemon  # noqa: E402
 from client.engine.scheduler import Engine  # noqa: E402
 from client.engine.methods import list_methods  # noqa: E402
 from client.plugins import load_plugins  # noqa: E402
@@ -78,7 +86,7 @@ BANNER = r"""
 """
 
 
-def _parse_args() -> argparse.Namespace:
+def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         prog="client", description="Squall client — flood engine worker"
     )
@@ -96,11 +104,52 @@ def _parse_args() -> argparse.Namespace:
         "else first 12 hex of the identity pubkey)",
     )
     ap.add_argument("--debug", action="store_true", help="debug logging")
-    return ap.parse_args()
+    ap.add_argument(
+        "--background", "--daemon", dest="background", action="store_true",
+        help="run hidden in the background (double-fork on POSIX, hidden "
+             "re-exec on Windows); keeps running after the terminal goes "
+             "away — output lands in data/client.log",
+    )
+    ap.add_argument(
+        "--autostart", metavar="install|uninstall|status",
+        choices=("install", "uninstall", "status"),
+        help="start the client at login/boot: Windows Run key, or a Linux "
+             "systemd-user unit / XDG autostart entry; status reports the "
+             "mechanism + state",
+    )
+    return ap.parse_args(argv)
 
 
-def main() -> None:
-    args = _parse_args()
+def main(argv: Optional[list[str]] = None) -> None:
+    args = _parse_args(argv)
+    if args.autostart:
+        print(daemon.autostart(args.autostart))
+        return
+    if args.background and not daemon.is_background_child():
+        try:
+            daemon.spawn_background(DATA_DIR, lambda: _main_body(args))
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            raise SystemExit(1)
+        return
+    _main_body(args)
+
+
+def _main_body(args: argparse.Namespace) -> None:
+    """The actual client run — foreground, or inside the background child
+    (which pins its PID for the duration)."""
+    background_child = daemon.is_background_child()
+    pid_path = DATA_DIR / "client.pid"
+    if background_child:
+        daemon.write_pid(pid_path)
+    try:
+        _run_client(args)
+    finally:
+        if background_child:
+            daemon.remove_pid(pid_path)
+
+
+def _run_client(args: argparse.Namespace) -> None:
     cfg = load_config(CONFIG_PATH, DEFAULTS)
     logger = get_logger("client", debug=args.debug)
 
@@ -153,6 +202,8 @@ def main() -> None:
         base_reconnect_s=float(cfg["reconnect"]["base_s"]),
         max_reconnect_s=float(cfg["reconnect"]["max_s"]),
         logger=logger,
+        data_dir=DATA_DIR,
+        self_path=daemon.packaged_executable(),
     )
 
     print(BANNER)

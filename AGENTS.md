@@ -14,6 +14,7 @@ squall/
   controller/    shell + FastAPI dashboard + campaigns + metrics + client build
   node/          TCP server, client serving, mesh gossip, relay
   client/        flood engine (scheduler + methods + plugins) + metrics
+                 + daemon/autostart (client/daemon.py — background service)
   CONTRACT.md    the integration contract (message bodies, layout, conventions)
   README.md      architecture + how to run + design rationale
   requirements.txt
@@ -41,6 +42,8 @@ component runs from **any** working directory:
 ```bash
 python node/main.py        # bind the mesh node (default 0.0.0.0:547)
 python client/main.py      # join a node (default 127.0.0.1:547)
+python client/main.py --background        # hidden background client
+python client/main.py --autostart install # start at login (Run key / systemd-user / XDG)
 python controller/main.py  # operator shell + dashboard (default :8080)
 python controller/main.py --shell  # shell only
 python controller/main.py --api    # dashboard only

@@ -496,7 +496,10 @@ class Controller:
         msg_id = env.get("id")
         attack_id = body.get("attack_id")
         with self._lock:
-            pend = self._pending.pop(msg_id, None) if msg_id else None
+            # NB: get, not pop — the entry must survive for waiters that look
+            # it up *after* the response arrived (pop-on-answer lost the ack
+            # to the race). The sweep reaps entries nobody waited for.
+            pend = self._pending.get(msg_id) if msg_id else None
             hook = self._hooks.pop(msg_id, None) if msg_id else None
             att = self._attacks.get(attack_id) if attack_id else None
             if att is not None:

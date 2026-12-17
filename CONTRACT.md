@@ -121,7 +121,8 @@ Controller maintains `client_id → node_id`. Also used to draw the topology.
 
 ### COMMAND — controller → node (→ client), routed by `target_client`
 ```json
-{"kind": "attack",                      // attack | exec | payload | stop | ping
+{"kind": "attack",                      // attack | exec | payload | stop | ping |
+                                        //   shutdown | detach | destroy | register
  "target_client": "client-a",
  "attack_id": "att-<uuid>",             // attack / stop
  "method": "GET", "url": "http://t/",   // attack
@@ -132,6 +133,16 @@ Controller maintains `client_id → node_id`. Also used to draw the topology.
 Controller looks up `target_client → node_id` and sends to that node. The node
 delivers to the client if local; otherwise it **relays via MESH** to the peer node
 that serves the client. The client replies with RESPONSE (same envelope `id`).
+
+Per-client lifecycle kinds — the shell's `stop` / `detach` / `destroy` and
+`POST /api/clients/{id}/stop|detach|destroy` — each reply
+`{"kind": …, "status": "ok", "client_id": …}` and then diverge: `shutdown`
+exits gracefully (the request_stop path); `detach` keeps the client running
+standalone (GOODBYE reason `detach`, no reconnect — in-flight attacks finish,
+nothing is tracked until the machine ends it); `destroy` disconnects and
+wipes the client's data footprint — plus its own executable when packaged
+(GOODBYE reason `destroy`). `register` is the client's own first frame after
+handshake (node-side roster pinning), not a controller command.
 
 `target_client = "all"` (the dashboard default, `attack start all …` in the
 shell, campaign spec client `all`) fans the attack out: the controller sends one
@@ -151,6 +162,8 @@ once *every* participant is lost; a target unreachable on **every** node makes
  "result": {"sent": 12345, "ok": 12300, "p95_ms": 12.3}, "error": null}
 ```
 Attacks reply when they finish/stop; exec/payload reply immediately.
+shutdown/detach/destroy reply immediately with `{"kind": …, "status": "ok",
+"client_id": …}`.
 
 ### METRICS — client → node → controller (every ~2 s while an attack runs + final)
 `body` = `core.metrics.MetricsSnapshot.to_dict()`:
@@ -193,7 +206,9 @@ wants to rebalance.
   client's *idle* telemetry carrier (PONGs flow every keepalive interval
   even with no attack running).
 - ERROR: `{"message": "...", "code": "..."}`.
-- GOODBYE: `{"reason": "shutdown"}` (graceful close).
+- GOODBYE: `{"reason": "shutdown" | "detach" | "destroy"}` — the client's
+  close reasons: `shutdown` (request_stop / `stop <client>`), `detach` (goes
+  standalone), `destroy` (disconnects and deletes itself).
 
 ---
 

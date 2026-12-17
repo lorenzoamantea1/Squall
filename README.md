@@ -115,6 +115,55 @@ time + artifact size). Packaged artifacts keep identity, trust and config in
 `<artifact dir>/data` instead of `client/data`, so a bot's state travels with
 the binary.
 
+### Running the client in the background
+
+Bots are usually headless: the client can hide from the terminal and start
+with the machine, on both Windows and Linux.
+
+```bash
+python client/main.py --background         # detach: keeps running, no terminal
+python client/main.py --autostart install  # start it at every login/boot
+python client/main.py --autostart status   # report the mechanism + state
+python client/main.py --autostart uninstall
+```
+
+`--background` (alias `--daemon`) detaches the process: on POSIX a double
+fork + `setsid` (orphaned to init, no controlling terminal) with all output
+redirected to `client/data/client.log` — rotated at ~1 MiB, one `.1` kept —
+and the PID written to `client/data/client.pid` (removed on exit); on
+Windows the client re-execs itself hidden (`CREATE_NO_WINDOW |
+DETACHED_PROCESS`) with the same log/PID handling. The banner and the
+methods list go to the log, not the terminal; the parent exits once the
+child is up.
+
+`--autostart install` registers start-at-login per OS: Windows writes the
+HKCU `...\CurrentVersion\Run` key (`SquallClient` = the executable); Linux
+writes a **systemd user** unit (`~/.config/systemd/user/squall-client.service`,
+`Restart=on-failure`, enabled `--now`) when systemd is present — with a
+`loginctl enable-linger` hint so it survives logout — else an XDG
+`~/.config/autostart/squall-client.desktop` entry. Both point at the
+packaged executable when the client is packaged, at `python client/main.py`
+otherwise. `uninstall` reverses; `status` reports which mechanism is in
+place and its state.
+
+The controller drives each client's lifecycle from the shell (and the
+dashboard's REST API, `POST /api/clients/{id}/stop|detach|destroy`):
+
+- `stop <client>` — graceful shutdown: the client says GOODBYE and exits;
+  it leaves the fleet until the next startup/autostart.
+- `detach <client>` — the client goes fully standalone: it drops the
+  node/controller connection and **keeps running** on its own; its last
+  attack continues to completion and nothing is tracked. It ends only with
+  the machine (kill or reboot — reboot + autostart re-registers it).
+- `destroy <client>` — disconnect and delete: ack, GOODBYE, then wipe the
+  data footprint (identity keys, trust, config, log, PID file) and, for
+  packaged builds, the executable itself. The next run regenerates a fresh
+  identity — no traces left behind.
+
+Less-trace defaults throughout: background mode, capped log, PID file and
+the autostart entry all live under the client's own data dir — and `destroy`
+leaves none of it.
+
 ---
 
 ## Architecture
@@ -131,7 +180,7 @@ squall/
 
 `core/` is the **only** shared module. The components never import each other —
 they agree only through the `core/` protocol, so each stays independently
-runnable and testable. (The alternative is a triplicated `core/` in every
+runnable. (The alternative is a triplicated `core/` in every
 component, kept in sync by hand.)
 
 ### The protocol (`core/`)

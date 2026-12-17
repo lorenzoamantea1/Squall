@@ -11,6 +11,9 @@ point falls back to a stdlib zipapp (``dist/squall-client.pyz``), which
 still runs anywhere a ``python3`` interpreter exists. Packaged clients keep
 their identity/trust/config in ``<exe dir>/data`` instead of the source
 tree's ``client/data`` (see ``client/main.py``).
+
+Windows builds are windowed (``--noconsole`` / ``--windows-disable-console``):
+the packaged client is a background service, not a console tool.
 """
 from __future__ import annotations
 
@@ -112,6 +115,8 @@ def build_client(out_dir: Union[str, pathlib.Path] = "dist",
     secs = time.time() - started
     _say(f"done in {secs:.1f}s → {path} "
          f"({path.stat().st_size / 1_048_576:.1f} MiB)")
+    _say(f"hint: '{path}' --autostart install   "
+         f"(start the client at boot/login)")
     return path
 
 
@@ -127,6 +132,12 @@ def _build_onefile(out: pathlib.Path) -> pathlib.Path:
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--onefile", "--noconfirm", "--clean",
+    ]
+    if os.name == "nt":
+        # Windowed build: the client runs hidden in the background — no
+        # console box on the bot's desktop.
+        cmd.append("--noconsole")
+    cmd += [
         "--name", NAME,
         "--distpath", str(out),
         "--workpath", str(work),
@@ -157,8 +168,12 @@ def _build_nuitka(out: pathlib.Path) -> pathlib.Path:
         "--include-package=client.plugins",  # pkgutil-scanned at runtime
         "--assume-yes-for-downloads",
         "--remove-output",                   # drop the .build tree on success
-        str(ROOT / "client" / "main.py"),
     ]
+    if os.name == "nt":
+        cmd.append("--windows-disable-console")
+    cmd.append(
+        str(ROOT / "client" / "main.py"),
+    )
     env = dict(os.environ)
     env["PYTHONPATH"] = str(ROOT)
     output = _run_streaming(cmd, str(ROOT), env=env)
