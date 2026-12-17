@@ -74,7 +74,7 @@ Each component has a stable **name** used as its routing id:
 
 ```toml
 [identity]
-name = "controller-1"        # default: first 12 hex of the identity pubkey
+name = "controller-1"        # fixed per-component default; override here or --name
 ```
 
 - `node_id` / `client_id` / `controller_id` = these names.
@@ -127,12 +127,18 @@ Controller maintains `client_id → node_id`. Also used to draw the topology.
  "attack_id": "att-<uuid>",             // attack / stop
  "method": "GET", "url": "http://t/",   // attack
  "duration": 30, "concurrency": 100, "rate": 0,
+ "options": {"burst": 16, "hold_ms": 50},  // attack — engine-side knobs
  "cmd": "uptime",                       // exec
  "payload": "sysinfo", "args": {}}      // payload
 ```
 Controller looks up `target_client → node_id` and sends to that node. The node
 delivers to the client if local; otherwise it **relays via MESH** to the peer node
 that serves the client. The client replies with RESPONSE (same envelope `id`).
+
+`options` is the engine-side attack dict (burst / hold_ms / size / src /
+proto / flags / payload — see §5): the worker passes it straight to
+`AttackSpec.options`; the API/dashboard sets it, the shell's attack-start
+grammar does not expose it. `rate` is req/s as a **float** (0 = unlimited).
 
 Per-client lifecycle kinds — the shell's `stop` / `detach` / `destroy` and
 `POST /api/clients/{id}/stop|detach|destroy` — each reply
@@ -143,7 +149,12 @@ nothing is tracked until the machine ends it); `destroy` disconnects and
 wipes the client's resolved data footprint (including the vault keyfile) —
 plus its own artifact (and any container sidecar) when packaged
 (GOODBYE reason `destroy`). `register` is the client's own first frame after
-handshake (node-side roster pinning), not a controller command.
+handshake — `COMMAND{"kind": "register", "client_id": …}`: the node learns
+the client_id there, pushes ROSTER, and does *not* relay it; it acks with
+`RESPONSE{"status": "ok", "client_id": …, "node_id": …}` (echoing the
+envelope id). A register without `client_id` derives one from the client's
+identity pubkey (first 12 hex), mirroring §2's default. Not a controller
+command.
 
 `target_client = "all"` (the dashboard default, `attack start all …` in the
 shell, campaign spec client `all`) fans the attack out: the controller sends one
@@ -159,7 +170,8 @@ once *every* participant is lost; a target unreachable on **every** node makes
 
 ### RESPONSE — client → node → controller (correlates to COMMAND via envelope `id`)
 ```json
-{"attack_id": "att-<uuid>", "status": "ok",   // ok | error | stopped | lost
+{"attack_id": "att-<uuid>", "status": "ok",   // ok | error | stopped | lost |
+                                        //   not_found (stop: not running here)
  "result": {"sent": 12345, "ok": 12300, "p95_ms": 12.3}, "error": null}
 ```
 Attacks reply when they finish/stop; exec/payload reply immediately.
@@ -184,13 +196,15 @@ Controller keeps the latest snapshot per `attack_id`, serves it to the dashboard
 
 ### MESH — node ↔ node (gossip every ~10 s)
 ```json
-{"node_id": "node-1",
+{"node_id": "node-1", "addr": "127.0.0.1:547",
  "peers": ["127.0.0.1:548", "127.0.0.1:549"],
  "clients": [{"client_id": "client-a", "node_id": "node-2"}],
  "load": 0.4, "ts": 0.0}
 ```
 Peers merge peer-sets and `client_id → node_id` maps (flood-with-dedup). Gives
 topology, relay routing, and failover knowledge (which node a client moved to).
+The sender's `addr` is its dialable address: inbound connections arrive on an
+ephemeral port, so the receiver canonicalises the peer's addr to it.
 
 ### REDIRECT — node → client (self-healing)
 ```json
@@ -230,8 +244,16 @@ wants to rebalance.
 - Persist nothing required; roster is in memory (controller is the source of truth).
 
 ### client (`client/`)
-- Connect to a node (host/port from `client.toml`; default `127.0.0.1:547`);
-  **self-healing reconnect** with exponential backoff + jitter; honour REDIRECT.
+- Connect to a node — an **ordered candidate list** with failover:
+  `[node] hosts = ["host:port", …]` (multi) or `[node] host/port` (single,
+  the classic form) from `client.toml`; a packaged build bakes the
+  controller's configured nodes in (the generated `client/_build_defaults.py`
+  — gitignored, regenerated every build); else `127.0.0.1:547`. `--node
+  HOST:PORT` leads the list (the other candidates stay behind it as
+  failover). A failed connect tries the next candidate, cycling; a plain
+  disconnect retries the last connected candidate first. **Self-healing
+  reconnect** with exponential backoff + jitter; honour REDIRECT (takes
+  precedence over the candidate list).
 - **Flood engine** (`client/engine/`) — the centrepiece, built from scratch:
   - `scheduler.py`: bounded **worker pool**; **token-bucket rate limiter** per
     target (`rate` req/s, 0 = unlimited); **AIMD adaptive concurrency** (grow
@@ -261,11 +283,15 @@ wants to rebalance.
   (identity, trust, config) + the background log are encrypted per file /
   per record (ChaCha20-Poly1305 under a hidden 0600 keyfile —
   `client/vault.py`). Source trees keep plaintext `client/data`.
-- **Build** (controller-side): `build [out-dir] [backend] [--name=X]` /
-  `--build-client [--client-name X]` — default `build/hostworker`; the
-  zipapp fallback is an encrypted container (plaintext bootstrap + the
-  encrypted zipapp payload embedded in it), runnable with plain
-  `python hostworker` and zero extra files.
+- **Build** (controller-side): `build [out-dir] [backend] [--name=X]
+  [--node HOST:PORT]` / `--build-client [--client-name X] [--node
+  HOST:PORT]` — default `build/hostworker`; every build bakes the
+  controller's configured nodes (or the `--node` override) into the client
+  as its default connection target — the generated, gitignored
+  `client/_build_defaults.py`, shipped by all three backends; an empty list
+  falls back to `127.0.0.1:547`. The zipapp fallback is an encrypted
+  container (plaintext bootstrap + the encrypted zipapp payload embedded in
+  it), runnable with plain `python hostworker` and zero extra files.
 
 ### controller (`controller/`)
 - `controller.py`: connect to nodes (from `controller.toml` `nodes = [...]`), keep
@@ -279,7 +305,8 @@ wants to rebalance.
   (node/client ids, methods, campaign names, paths), history, styled prompt,
   live status. Commands: `connect`, `topology`, `clients`, `nodes`, `nodes
   mesh`, `attack start|stop|list|clear`, `campaign create|run|list|stop|
-  delete|enable|disable|clear`, `bench`, `metrics`, `stopall`, `status`,
+  delete|enable|disable|clear`, `bench`, `build [out-dir] [backend] [--name=X]`,
+  `metrics`, `stopall`, `status`,
   `trust`, `log`, `role`, `help`, `quit`. **Roles** (not root/non-root):
   `viewer` < `operator` < `admin` (gated per command; default role from
   `controller.toml`, override `--role`).

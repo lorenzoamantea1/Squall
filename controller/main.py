@@ -89,6 +89,10 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="packager for --build-client (default auto: "
                         "pyinstaller → nuitka → zipapp; zipapp is the "
                         "deterministic stdlib build)")
+    p.add_argument("--node", action="append", default=None,
+                   metavar="HOST:PORT",
+                   help="node address baked into the built client (repeatable; "
+                        "default: the controller.toml nodes)")
     return p.parse_args(argv)
 
 
@@ -98,8 +102,10 @@ def main(argv=None) -> int:
 
     if args.build_client:
         from controller.build import build_client
+        cfg = load_config(CONFIG_PATH, DEFAULTS)
+        nodes = args.node or node_hosts(cfg)
         path = build_client(args.out, backend=args.backend,
-                            name=args.client_name)
+                            name=args.client_name, nodes=nodes)
         print(f"built {path}")
         return 0
 

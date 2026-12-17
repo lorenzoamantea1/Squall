@@ -57,8 +57,9 @@ peer's clients to it — but gossip warns about the clash).
 
 Package the client (controller owns the build): `python controller/main.py
 --build-client [--out build] [--client-name X] [--backend
-auto|pyinstaller|nuitka|zipapp]` or the shell `build [out-dir] [backend]
-[--name=X]` — default artifact `build/hostworker` (svchost-style disguise);
+auto|pyinstaller|nuitka|zipapp] [--node HOST:PORT]` or the shell `build
+[out-dir] [backend] [--name=X] [--node HOST:PORT]` — default artifact
+`build/hostworker` (svchost-style disguise);
 auto picks pyinstaller → nuitka → zipapp, first installed; nuitka onefile on
 Linux needs `patchelf`; the zipapp fallback is an encrypted container
 (plaintext bootstrap + the encrypted zipapp payload embedded in it),
@@ -66,6 +67,11 @@ runnable with plain `python hostworker` and zero extra files. Packaged
 clients keep identity/trust/config/log in the user data dir (hidden fallback
 beside the executable when read-only), encrypted per file under a hidden
 0600 keyfile; source trees keep plaintext `client/data`.
+Every build bakes the controller's configured nodes (or the `--node`
+override) into the client as its default connection target — the generated,
+gitignored `client/_build_defaults.py`, shipped by all three backends; the
+client tries them in order with failover, and `client.toml` / `--node`
+always win (empty list → `127.0.0.1:547`).
 
 ## Protocol (in `core/`)
 
@@ -127,6 +133,8 @@ reconnect), `ROSTER` (node→controller client list), `COMMAND` (controller→no
   and are **local-only** — gitignored, so the published repo ships without
   them; run `bash tests/run_all.sh` from a checkout that has them. No
   formatter config.
-- `.gitignore` excludes `__pycache__/`, `*.pyc`, `*.key`, `data/`, plus the
-  local-only `tests/` and `.github/`.
+- `.gitignore` excludes runtime state (`data/`, `__pycache__/`, `*.pyc`,
+  `*.key`, `.screenshot.png`), build outputs (`dist/`, `build/`, `*.spec`)
+  and the local-only `tests/` + `.github/` (AGENTS.md is gitignored but
+  tracked).
 - License: GPL v3.

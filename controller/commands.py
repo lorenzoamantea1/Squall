@@ -68,10 +68,11 @@ Squall controller commands
   campaign clear [name]              drop run history (all, or one
                                      campaign)                     (admin)
   bench [url] [duration=10]          quick benchmark attack             (operator)
-  build [out-dir] [pyinstaller|nuitka|zipapp|auto] [--name=X]
-                                     package the client into an
-                                     executable (default build/ +
-                                     hostworker; --name overrides) (operator)
+  build [out-dir] [pyinstaller|nuitka|zipapp|auto] [--name=X] [--node HOST:PORT]
+                                     package the client into an executable
+                                     (default build/ + hostworker; --name
+                                     overrides; --node overrides the baked-in
+                                     default nodes — repeatable) (operator)
   metrics [attack_id]                latest metrics snapshot            (viewer)
   stopall                            stop every running attack           (operator)
   stop <client>                      shut a client down — graceful exit,
@@ -333,7 +334,7 @@ class CommandProcessor:
             if "=" in tok:
                 key, _, val = tok.partition("=")
                 if key in spec:
-                    spec[key] = int(val)
+                    spec[key] = float(val) if key == "rate" else int(val)
                     continue
                 raise ValueError(f"unknown attack option {key!r}")
         return spec
@@ -579,13 +580,18 @@ class CommandProcessor:
     def _cmd_build(self, args: list[str]) -> str:
         """Package the client into a standalone executable.
 
-        Usage: build [out-dir] [pyinstaller|nuitka|zipapp|auto] [--name=X]
+        Usage: build [out-dir] [pyinstaller|nuitka|zipapp|auto] [--name=X] [--node HOST:PORT]
         (defaults: out-dir build, artifact name hostworker)
+
+        The build bakes the controller's configured nodes into the client
+        as its default connection target; ``--node`` (repeatable) overrides
+        that list for this build.
         """
         from controller.build import NAME, build_client, resolve_backend
         out = "build"
         backend = "auto"
         name = NAME
+        nodes: list[str] = []
         i = 0
         while i < len(args):
             arg = args[i]
@@ -597,10 +603,16 @@ class CommandProcessor:
                 i += 1
             elif low.startswith("--name="):
                 name = arg.split("=", 1)[1]
+            elif low == "--node" and i + 1 < len(args):
+                nodes.append(args[i + 1])
+                i += 1
+            elif low.startswith("--node="):
+                nodes.append(arg.split("=", 1)[1])
             else:
                 out = arg
             i += 1
-        path = build_client(out, backend=backend, name=name)
+        path = build_client(out, backend=backend, name=name,
+                            nodes=nodes or node_hosts(self.config))
         return f"built {path} ({resolve_backend(backend)})"
 
     def _cmd_status(self, args: list[str]) -> str:

@@ -1,10 +1,12 @@
 """Client worker — the node connection + command loop.
 
-Connects to a node (host/port from config, default ``127.0.0.1:547``),
-handshakes as role ``client`` (initiator), then pins its identity with a
-first frame ``COMMAND{kind: "register", client_id}`` (the node uses it for
-roster + routing; every later METRICS/RESPONSE body carries ``client_id``
-too — belt-and-suspenders).
+Connects to a node — from the single ``node_host``/``node_port`` pair or
+from an ordered **candidate list** (``nodes=``; what client/main.py passes
+after merging config, build defaults and the CLI) — handshakes as role
+``client`` (initiator), then pins its identity with a first frame
+``COMMAND{kind: "register", client_id}`` (the node uses it for roster +
+routing; every later METRICS/RESPONSE body carries ``client_id`` too —
+belt-and-suspenders).
 
 Command dispatch (correlated via the envelope ``id``):
 
@@ -19,10 +21,13 @@ Command dispatch (correlated via the envelope ``id``):
   disconnect + wipe the data footprint (and the packaged executable). The
   GOODBYE reason matches; see :meth:`ClientWorker.run`.
 
-Self-healing: exponential backoff + jitter on disconnect; ``REDIRECT``
-reconnects to a listed node; ``client_id`` is re-registered on every
-reconnect. The node's blocking ``Connection.recv`` runs on a reader thread
-that feeds an asyncio queue; sends happen on the event loop.
+Self-healing: exponential backoff + jitter on disconnect; a failed
+connect **fails over to the next candidate** (cycling through the list —
+the last connected candidate is retried first on a plain disconnect);
+``REDIRECT`` reconnects to a listed node and takes precedence over the
+candidate list; ``client_id`` is re-registered on every reconnect. The
+node's blocking ``Connection.recv`` runs on a reader thread that feeds an
+asyncio queue; sends happen on the event loop.
 """
 from __future__ import annotations
 
@@ -85,6 +90,7 @@ class ClientWorker:
         trust: Optional[TrustStore] = None,
         node_host: str = "127.0.0.1",
         node_port: int = 547,
+        nodes: Optional[list[tuple[str, int]]] = None,
         metrics_interval_s: float = 2.0,
         base_reconnect_s: float = 1.0,
         max_reconnect_s: float = 30.0,
@@ -96,7 +102,18 @@ class ClientWorker:
         self._client_id = client_id
         self._identity = identity
         self._trust = trust
-        self._node = (node_host, int(node_port))
+        #: Ordered candidate nodes. ``nodes`` (list of ``(host, port)``)
+        #: wins over the single ``node_host``/``node_port`` pair — the
+        #: pair form stays for direct/legacy callers (the tests construct
+        #: workers with it); client/main.py always passes ``nodes``.
+        #: ``_cursor`` points at the candidate the next attempt uses and
+        #: only advances on a *failed* connect (a plain disconnect retries
+        #: the same candidate first).
+        if nodes:
+            self._candidates = [(str(h), int(p)) for h, p in nodes]
+        else:
+            self._candidates = [(node_host, int(node_port))]
+        self._cursor = 0
         self._metrics_interval = float(metrics_interval_s)
         self._base_reconnect = float(base_reconnect_s)
         self._max_reconnect = float(max_reconnect_s)
@@ -134,6 +151,10 @@ class ClientWorker:
     async def run(self) -> None:
         """Connect loop: handshake → register → serve → (backoff) reconnect.
 
+        Candidate failover: a failed connect steps the cursor to the next
+        candidate (cycling); a successful connect pins the cursor there, so
+        a later disconnect retries that node first.
+
         Exit modes — each says its GOODBYE reason on the way out:
         ``shutdown`` (request_stop, graceful), ``detach`` (then idle
         standalone until request_stop — no reconnect), ``destroy`` (then
@@ -148,6 +169,7 @@ class ClientWorker:
                 conn = await asyncio.to_thread(self._connect, host, port)
             except (OSError, HandshakeError, ValueError) as exc:
                 attempt += 1
+                self._advance_candidate()
                 delay = self._backoff_delay(attempt)
                 self._logger.warning(
                     f"node {host}:{port} unreachable ({exc!r}) — "
@@ -230,7 +252,15 @@ class ClientWorker:
         if self._redirect:
             host, port = self._redirect.pop(0)
             return host, port
-        return self._node
+        host, port = self._candidates[self._cursor % len(self._candidates)]
+        return host, port
+
+    def _advance_candidate(self) -> None:
+        """The current candidate failed to connect — step to the next one
+        (cycling). No-op with a single candidate (the legacy behaviour:
+        retry it forever)."""
+        if len(self._candidates) > 1:
+            self._cursor = (self._cursor + 1) % len(self._candidates)
 
     def _backoff_delay(self, attempt: int) -> float:
         delay = min(

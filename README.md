@@ -100,8 +100,9 @@ The controller owns the build: it packages the flood client into a standalone
 executable so bots never need a Python environment of their own.
 
 ```bash
-python controller/main.py --build-client [--out build] [--client-name X] [--backend auto|pyinstaller|nuitka|zipapp]
+python controller/main.py --build-client [--out build] [--client-name X] [--backend auto|pyinstaller|nuitka|zipapp] [--node HOST:PORT]
 build build nuitka --name=mybot   # the same build from the operator shell
+build build --node=10.0.0.5:547   # bake one node (repeatable; default: the controller.toml nodes)
 ```
 
 Default artifact name **hostworker** (svchost-style innocuous disguise),
@@ -121,6 +122,22 @@ launcher-stub option could wrap them in the same container form — not
 built. The build is watchable: `[build]` phase lines plus the packager's
 own progress stream to stdout, ending in a summary (elapsed time + artifact
 size).
+
+Every build also bakes **the controller's nodes** into the client as its
+default connection target: the configured node addresses (`controller.toml`
+`nodes` / `[nodes] hosts` — the same list the controller self-heals from)
+are written into the generated `client/_build_defaults.py`, which all three
+backends ship (the zipapp stage copies it with the `client/` tree;
+pyinstaller/nuitka trace the import from `client/main.py`). The packaged
+client therefore joins the fleet's nodes out of the box — no `--node`, no
+config — trying them in order and failing over to the next candidate on a
+connect error. An empty node list falls back to `127.0.0.1:547` and the
+build says so; `--node HOST:PORT` overrides the baked list for one build.
+A `client.toml` `[node] hosts = [...]` (multi) or `[node] host/port`
+(single) and a `--node` on the client command line always win over the
+baked-in defaults. Source-tree runs pick the nodes up too once a build
+happened in the checkout — the generated file is gitignored; delete it to
+reset to the plain default.
 
 ### Running the client in the background
 
@@ -232,8 +249,8 @@ component, kept in sync by hand.)
 Every connection is the same four-step ritual, implemented once in
 `core/protocol.py::handshake`:
 
-1. **Hello** (plaintext): each side sends `{proto, role, identity_pub (Ed25519),
-   ephemeral_pub (X25519), ts}`.
+1. **Hello** (plaintext): each side sends `{proto, role, id_pub (Ed25519),
+   x_pub (X25519), ts}`.
 2. **Session**: X25519 ECDH → HKDF-SHA256 master secret, salted by the *sorted*
    pair of identity public keys, so both peers derive the identical secret
    without a third value.
