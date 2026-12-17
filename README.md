@@ -13,12 +13,12 @@ web dashboard.
   │  controller  │◄──────────────────►│     node     │◄─┐
   │  shell + ui  │                    │  mesh relay  │  │ mesh gossip
   └──────────────┘                    └──────────────┘  │ (N nodes)
-                                          │
-                         serves clients   ▼
-                          ┌──────────────┐  ┌──────────────┐
-                          │    client    │  │    client    │  …
-                          │ flood engine │  │ flood engine │
-                          └──────────────┘  └──────────────┘
+                                             │
+                              serves clients ▼
+                            ┌──────────────┐  ┌──────────────┐
+                            │    client    │  │    client    │  …
+                            │ flood engine │  │ flood engine │
+                            └──────────────┘  └──────────────┘
 ```
 
 > **Status:** every component is independently runnable. See
@@ -81,35 +81,39 @@ Open <http://127.0.0.1:8080> for the dashboard, or use the shell. A second,
 meshed node:
 
 ```bash
-python node/main.py --port 548 --peers 127.0.0.1:547
+python node/main.py --port 548 --peers 127.0.0.1:547 --name node-2
 python client/main.py --node 127.0.0.1:548
 ```
+
+(Distinct `--name`s keep gossip unambiguous; two nodes sharing the default
+name still route — clients tagged with the shared name are attributed to
+the peer that serves them — but the mesh logs a warning about it.)
 
 Run subsets: `python controller/main.py --shell` / `--api`.
 
 First run auto-creates `<component>/data/` (identity keys, a TOML config with
 sane defaults, and a TOFU trust store). **No manual setup.**
 
-## Testing
+### Packaging the client
 
-Five harnesses under `tests/`, all location-independent (paths derive from
-`__file__`/`BASH_SOURCE`). Run them all at once:
+The controller owns the build: it packages the flood client into a standalone
+executable so bots never need a Python environment of their own.
 
 ```bash
-bash tests/run_all.sh        # or ../run_tests.sh from the repo root
+python controller/main.py --build-client [--out dist] [--backend auto|pyinstaller|nuitka]
+build dist nuitka          # the same build from the operator shell
 ```
 
-| Harness | Covers |
-|---|---|
-| `tests/test_core.py` | `core/` — crypto (handshake, AEAD, counter-based rekey) + framing |
-| `tests/test_node.py` | node — mesh gossip, roster, relay |
-| `tests/test_controller.py` | controller — gossip, campaigns, store |
-| `tests/test_worker.py` | client worker against a fake node |
-| `tests/integration.sh` | end-to-end node + client + controller |
-
-Each harness self-generates Ed25519 identities and uses `/tmp` for scratch
-(logs, keys); `integration.sh` creates `controller/data/controller.toml` if
-absent. A fresh clone needs nothing but `pip install -r requirements.txt`.
+The packager is your choice: `--backend pyinstaller|nuitka`, with `auto`
+(default) picking PyInstaller → Nuitka → zipapp, first one installed.
+PyInstaller is the fast route (~20s); Nuitka compiles to C and yields a
+smaller binary (~6min without ccache, and onefile on Linux needs `patchelf`).
+With neither installed the build falls back to a stdlib zipapp,
+`dist/squall-client.pyz`. The build is watchable: `[build]` phase lines plus
+the packager's own progress stream to stdout, ending in a summary (elapsed
+time + artifact size). Packaged artifacts keep identity, trust and config in
+`<artifact dir>/data` instead of `client/data`, so a bot's state travels with
+the binary.
 
 ---
 
@@ -197,7 +201,7 @@ GET/POST/PUT/DELETE/HEAD (keep-alive pooled), **multiplexed H2** (one
 connection, many streams), WebSocket, slowloris, TCP SYN/ACK/FIN/RST churn,
 UDP, ICMP, DNS amplification, and **custom scapy packet crafting** (flag
 combos, payloads, spoofed/random source subnets). Drop a file in `client/plugins/`
-to add a surface (an example `minecraft.py` ships).
+to add a surface (the loader scans the dir at boot).
 
 ### Security model
 
@@ -274,17 +278,17 @@ Each component writes to its own `data/` (auto-created, gitignored):
 WS floods), `h2` (HTTP/2), `scapy` (raw packet crafting),
 `fastapi` + `uvicorn` (dashboard), `prompt_toolkit` (shell). Everything else is
 stdlib (`asyncio`, `sqlite3`, `tomllib`, `json`, `statistics`, `threading`, …).
-Python ≥ 3.11.
+Python ≥ 3.11. `pyinstaller` and `nuitka` are optional — only the
+controller's client build uses them, and a zipapp covers their absence.
 
 ## Layout
 
 ```
 squall/
   core/            the shared contract: crypto, frame, protocol, metrics, config, log
-  controller/      main, controller, shell, commands, api, campaigns, store, web/
+  controller/      main, controller, shell, commands, api, campaigns, store, build, web/
   node/            main, server, mesh
   client/          main, worker, engine/, plugins/
-  tests/           five harnesses + run_all.sh (location-independent)
   CONTRACT.md      integration contract — message bodies + conventions
   AGENTS.md        agent guide
   README.md        this file

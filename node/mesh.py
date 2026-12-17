@@ -85,6 +85,7 @@ class Peer:
     next_try: float = 0.0
     created: float = field(default_factory=time.time)
     last_gossip: float = 0.0
+    name_clashed: bool = False               # peer shares our [identity] name
 
     @property
     def dial_addr(self) -> str:
@@ -250,6 +251,10 @@ class Mesh:
 
     def on_gossip(self, h, body: dict) -> None:
         """Merge one received MESH body (flood-with-dedup)."""
+        # Snapshot local clients BEFORE taking the mesh lock: _cleanup takes
+        # the server lock and then calls into the mesh (server -> mesh order),
+        # so nesting mesh -> server here would risk an ABBA deadlock.
+        local = self.server.local_client_ids()
         with self._lock:
             peer = self._peer_of_handle(h)
             if peer is None:
@@ -283,6 +288,17 @@ class Mesh:
             if sender_id != self.name and reported not in self.server.self_addrs:
                 self._node_addr[sender_id] = reported
 
+            if sender_id == self.name and not peer.name_clashed:
+                # Two live nodes sharing our name: who-serves-what gossip is
+                # ambiguous, but routing still works (clients tagged with our
+                # name that we do NOT serve are attributed to the sender
+                # below). Tell the operator once per peer.
+                peer.name_clashed = True
+                self.log.warning(
+                    f"mesh peer {peer.dial_addr} also calls itself "
+                    f"'{self.name}' — give one node a distinct "
+                    f"[identity] name")
+
             # Merge the peer set (flood-with-dedup: new addrs get dialled).
             for pa in body.get("peers") or []:
                 pa = str(pa).strip()
@@ -305,8 +321,15 @@ class Mesh:
                 if not cid or not mid:
                     continue
                 if mid == self.name:
-                    self._learned.pop(cid, None)
-                    continue
+                    if cid in local:
+                        # It really is ours — drop any learned entry.
+                        self._learned.pop(cid, None)
+                        continue
+                    # Name collision (two nodes share the default name): the
+                    # SENDER serves this client it tags with our name.
+                    # Attribute it to the sender, or the client would vanish
+                    # from the map and every command for it would no-route.
+                    mid = sender_id
                 rec = self._learned.get(cid)
                 if rec is None or ts >= rec["ts"]:
                     addr_of = (reported if mid == sender_id
@@ -350,8 +373,11 @@ class Mesh:
             if peer is None:
                 return
             mid = peer.node_id
-            if mid is None or mid == self.name:
-                return
+            if mid is None:
+                return  # peer has not gossiped its name yet — nothing to pin
+            # (mid == self.name means a name collision; the client that just
+            # transited is still served by the peer, and peer.dial_addr is
+            # what routing needs — keep it.)
             ts = time.time()
             rec = self._learned.get(client_id)
             if rec is None or ts >= rec["ts"]:

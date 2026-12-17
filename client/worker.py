@@ -53,6 +53,20 @@ def _new_msg_id() -> str:
     return f"client-{uuid.uuid4().hex[:10]}"
 
 
+def _normalized_load() -> float:
+    """1-minute load average as a utilisation ratio (loadavg / cpu count).
+
+    Rides on PONG and METRICS bodies; the node clamps it into 0..1 and folds
+    it into the client's ROSTER entry, which is what the dashboard renders.
+    ``0.0`` on platforms without ``os.getloadavg`` (Windows).
+    """
+    try:
+        load1 = os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return 0.0
+    return round(load1 / max(1, os.cpu_count() or 1), 3)
+
+
 class ClientWorker:
     """Owns the node connection and runs commands from the fleet."""
 
@@ -258,8 +272,10 @@ class ClientWorker:
             elif kind == "payload":
                 self._spawn(self._cmd_payload(conn, env, body))
             elif kind == "ping":
-                self._send(conn, envelope(MsgType.PONG, {"client_id": self._client_id},
-                                          msg_id=env.get("id")))
+                self._send(conn, envelope(
+                    MsgType.PONG,
+                    {"client_id": self._client_id, "load": _normalized_load()},
+                    msg_id=env.get("id")))
             elif kind == "register":
                 pass  # node echoing our registration — nothing to do
             else:
@@ -274,8 +290,10 @@ class ClientWorker:
                     },
                 )
         elif mt == MsgType.PING:
-            self._send(conn, envelope(MsgType.PONG, {"client_id": self._client_id},
-                                      msg_id=env.get("id")))
+            self._send(conn, envelope(
+                MsgType.PONG,
+                {"client_id": self._client_id, "load": _normalized_load()},
+                msg_id=env.get("id")))
         elif mt == MsgType.PONG:
             pass
         elif mt == MsgType.ERROR:
@@ -389,11 +407,13 @@ class ClientWorker:
                     snap = self._engine.get_metrics(attack_id)
                     payload = snap.to_dict()
                     payload["client_id"] = self._client_id
+                    payload["load"] = _normalized_load()
                     self._safe_send(conn, envelope(MsgType.METRICS, payload))
                 await asyncio.sleep(self._metrics_interval)
             snap = self._engine.get_metrics(attack_id)
             payload = snap.to_dict()
             payload["client_id"] = self._client_id
+            payload["load"] = _normalized_load()
             attack = self._engine.get_attack(attack_id)
             if attack and attack.stop_requested:
                 status = "stopped"

@@ -20,11 +20,11 @@ threads:
 * ``node-mesh`` — gossip + peer reconnects (see :mod:`node.mesh`).
 
 Cross-connection state (served clients, controller set, relay correlations) lives
-under one ``RLock``. Note ``core.Connection.send`` only holds its lock
-around the sequence counter — two concurrent senders could interleave
-frames — so every send goes through :meth:`NodeServer.send_env`, which
-takes the connection's own send lock (restoring core's single-writer
-assumption).
+under one ``RLock``. ``core.Connection.send`` already serialises whole
+frames under its own lock (seq + nonce + encrypt + sendall), so concurrent
+senders on one connection cannot interleave. Fleet sends go through
+:meth:`NodeServer.send_env`, which reaps a handle whose write fails;
+mesh-peer and handshake sends go directly on the conn — equally safe.
 
 Routing
 -------
@@ -101,7 +101,6 @@ class ConnHandle:
     load: float = 0.0
     alive: bool = True
     cleaned: bool = False
-    send_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 def _report_addr(host: str, port: int) -> str:
@@ -301,8 +300,7 @@ class NodeServer:
     def send_env(self, h: ConnHandle, env: dict) -> bool:
         """Thread-safe envelope send on one handle; False if peer is gone."""
         try:
-            with h.send_lock:
-                h.conn.send(env)
+            h.conn.send(env)
             return True
         except OSError:
             h.alive = False
@@ -333,6 +331,13 @@ class NodeServer:
                     self.send_env(h, envelope(MsgType.PONG))
                     continue
                 if t == MsgType.PONG:
+                    # A client's PONG is its idle telemetry carrier: the
+                    # worker folds its load ratio in there (the pump
+                    # intercepts PONG before dispatch, so extract it here).
+                    if h.role == "client":
+                        pb = body_of(env)
+                        if "load" in pb:
+                            self._note_load(h, pb)
                     continue
                 if t == MsgType.GOODBYE:
                     self.log.debug(f"{h.role} {h.addr} said goodbye")
@@ -419,15 +424,20 @@ class NodeServer:
             msg_id=env_id))
 
     # -- client side -------------------------------------------------------------------- #
+    def _note_load(self, h: ConnHandle, body: dict) -> None:
+        """Fold a client-reported load ratio into its handle (ROSTER + mesh
+        gossip pick it up from there; the client sends loadavg/cores)."""
+        try:
+            h.load = max(0.0, min(1.0, float(body["load"])))
+        except (TypeError, ValueError):
+            pass
+
     def _dispatch_client(self, h: ConnHandle, env: dict) -> None:
         t = mtype(env)
         body = body_of(env)
 
         if "load" in body:
-            try:
-                h.load = max(0.0, min(1.0, float(body["load"])))
-            except (TypeError, ValueError):
-                pass
+            self._note_load(h, body)
 
         if t == MsgType.COMMAND:
             if body.get("kind") == "register":
@@ -487,7 +497,7 @@ class NodeServer:
                 # then EOFs into _cleanup). Without this a restarted client
                 # with the same id leaves a pile of live duplicates.
                 prev.alive = False
-                prev.close()
+                prev.conn.close()
             h.client_id = cid
             self._clients[cid] = h
         self._push_roster()

@@ -23,8 +23,7 @@ Multiple attacks run concurrently on one client. Methods come from the
 registry (:mod:`client.engine.methods`) and are either *per-request* (the
 engine loops them: HTTP methods, TCP churn, single packets) or *persistent*
 (the method owns its own admission loop and records per request unit:
-multiplexed H2 streams, websocket messages, held slowloris sockets, MC
-logins).
+multiplexed H2 streams, websocket messages, held slowloris sockets).
 """
 from __future__ import annotations
 

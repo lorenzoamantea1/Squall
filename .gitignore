@@ -6,3 +6,7 @@ __pycache__/
 .screenshot.png
 tests/
 .github/
+dist/
+build/
+*.spec
+AGENTS.md

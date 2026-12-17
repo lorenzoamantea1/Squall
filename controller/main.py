@@ -75,12 +75,26 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--port", type=int, default=None,
                    help="dashboard port (overrides controller.toml)")
     p.add_argument("--debug", action="store_true", help="debug logging")
+    p.add_argument("--build-client", action="store_true",
+                   help="package the client into a standalone executable and exit")
+    p.add_argument("--out", default="dist",
+                   help="build output directory for --build-client (default dist)")
+    p.add_argument("--backend", choices=["auto", "pyinstaller", "nuitka"],
+                   default="auto",
+                   help="packager for --build-client (default auto: "
+                        "pyinstaller → nuitka → zipapp)")
     return p.parse_args(argv)
 
 
 def main(argv=None) -> int:
     args = parse_args(argv)
     logger = get_logger("controller", debug=args.debug)
+
+    if args.build_client:
+        from controller.build import build_client
+        path = build_client(args.out, backend=args.backend)
+        print(f"built {path}")
+        return 0
 
     cfg = load_config(CONFIG_PATH, DEFAULTS)
     identity = IdentityKey.load_or_generate(

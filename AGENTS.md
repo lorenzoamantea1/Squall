@@ -11,10 +11,9 @@ shell, and a live web dashboard.
 ```
 squall/
   core/          shared protocol + crypto + config + logging  (the contract)
-  controller/    shell + FastAPI dashboard + campaigns + metrics
+  controller/    shell + FastAPI dashboard + campaigns + metrics + client build
   node/          TCP server, client serving, mesh gossip, relay
   client/        flood engine (scheduler + methods + plugins) + metrics
-  tests/         five verification harnesses + run_all.sh (location-independent)
   CONTRACT.md    the integration contract (message bodies, layout, conventions)
   README.md      architecture + how to run + design rationale
   requirements.txt
@@ -47,24 +46,15 @@ python controller/main.py --shell  # shell only
 python controller/main.py --api    # dashboard only
 ```
 
-Mesh a second node: `python node/main.py --port 548 --peers 127.0.0.1:547`.
+Mesh a second node: `python node/main.py --port 548 --peers 127.0.0.1:547
+--name node-2` (duplicate names still route — the receiver attributes the
+peer's clients to it — but gossip warns about the clash).
 
-## Testing
-
-Five harnesses under `tests/`, all location-independent (paths derive from
-`__file__`/`BASH_SOURCE`). Run them all with `bash tests/run_all.sh` (or
-`../run_tests.sh` from the repo root):
-
-| Harness | Covers |
-|---|---|
-| `tests/test_core.py` | `core/` — crypto (handshake, AEAD, rekey) + framing |
-| `tests/test_node.py` | node — mesh gossip, roster, relay |
-| `tests/test_controller.py` | controller — gossip, campaigns, store |
-| `tests/test_worker.py` | client worker against a fake node |
-| `tests/integration.sh` | end-to-end node + client + controller |
-
-Each self-generates Ed25519 identities and uses `/tmp` for scratch; `integration.sh`
-creates `controller.toml` if absent.
+Package the client (controller owns the build): `python controller/main.py
+--build-client [--out dist] [--backend auto|pyinstaller|nuitka]` or the shell
+`build [out-dir] [backend]` — auto picks pyinstaller → nuitka → zipapp, first
+installed; nuitka onefile on Linux needs `patchelf`. Packaged clients keep
+identity/trust/config beside the executable, not in `client/data`.
 
 ## Protocol (in `core/`)
 
@@ -100,7 +90,7 @@ reconnect), `ROSTER` (node→controller client list), `COMMAND` (controller→no
   SYN/ACK/FIN/RST churn, UDP, ICMP, DNS amp, scapy custom packet crafting.
 - `metrics.py` — per-attack `MetricsSnapshot` (counters, gauges, latency
   histogram) pushed to the controller every ~2 s + on completion.
-- `plugins/` — drop-in attack plugins (ship `minecraft.py`).
+- `plugins/` — drop-in attack plugins (loader scans the dir; ships empty).
 
 ## Controller
 

@@ -4,11 +4,11 @@ The loader scans this package's directory for ``*.py`` modules and imports
 each one; every module registers its methods into the engine registry at
 import time::
 
-    # client/plugins/minecraft.py
+    # client/plugins/myproto.py
     from client.engine.methods import method
 
-    @method("MCPING")
-    async def mc_ping_flood(ctx): ...
+    @method("MYPROTO")
+    async def myproto_flood(ctx): ...
 
 Ship your own plugin by dropping a file in ``client/plugins/`` — nothing else
 needs to change.

@@ -32,7 +32,25 @@ from client.engine.methods import list_methods  # noqa: E402
 from client.plugins import load_plugins  # noqa: E402
 from client.worker import ClientWorker  # noqa: E402
 
-COMPONENT_DIR = pathlib.Path(__file__).resolve().parent
+def _component_dir() -> pathlib.Path:
+    """``client/`` in a source tree, or next to a packaged executable.
+
+    PyInstaller onefile runs from ``sys.executable`` (its own binary) and
+    zipapp runs from inside the ``.pyz`` archive; neither has a writable
+    ``client/data`` next to the code, so packaged builds keep identity,
+    trust and config beside the executable instead.
+    """
+    here = pathlib.Path(__file__).resolve().parent
+    if getattr(sys, "frozen", False):          # PyInstaller
+        return pathlib.Path(sys.executable).resolve().parent
+    if "__compiled__" in globals():            # Nuitka onefile/standalone
+        return pathlib.Path(sys.argv[0]).resolve().parent
+    if any(part.endswith(".pyz") for part in here.parts):  # zipapp
+        return pathlib.Path(sys.argv[0]).resolve().parent
+    return here
+
+
+COMPONENT_DIR = _component_dir()
 DATA_DIR = COMPONENT_DIR / "data"
 KEYS_DIR = DATA_DIR / "keys"
 CONFIG_PATH = DATA_DIR / "client.toml"

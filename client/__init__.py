@@ -10,7 +10,7 @@ does the work with the rebuilt flood engine in :mod:`client.engine`:
   (HTTP/1.1, multiplexed H2, WS, slowloris, TCP churn, UDP, ICMP, DNS,
   scapy custom crafting).
 * :mod:`client.engine.metrics`   — per-attack ``core.MetricsSnapshot`` collector.
-* :mod:`client.plugins`          — drop-in protocol plugins (minecraft).
+* :mod:`client.plugins`          — drop-in attack plugins (dir scan).
 
 ``client/main.py`` is the entry point; ``client/worker.py`` owns the node
 connection (self-healing reconnect, REDIRECT, register) and the command

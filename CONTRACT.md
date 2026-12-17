@@ -161,6 +161,10 @@ Attacks reply when they finish/stop; exec/payload reply immediately.
  "rate_rps": 0.0, "concurrency": 0,
  "latency": {"count":0,"mean":0,"p50":0,"p95":0,"p99":0,"max":0}}
 ```
+The METRICS body may carry fleet extras alongside the snapshot fields:
+`client_id` (routing) and `load` (the same 0..1 ratio as PONG — metrics
+are the *in-attack* telemetry carrier).
+
 Controller keeps the latest snapshot per `attack_id`, serves it to the dashboard
 (SSE), the Prometheus endpoint, and 1-minute SQLite rollups.
 
@@ -182,7 +186,12 @@ Client picks a reachable node and reconnects. Sent when the serving node dies or
 wants to rebalance.
 
 ### PING / PONG / ERROR / GOODBYE
-- PING/PONG: `body = {}` (keepalive; a missed pong ⇒ peer suspect).
+- PING/PONG: `body = {}` (keepalive; a missed pong ⇒ peer suspect). A
+  client's PONG additionally carries `{"client_id": …, "load": …}` —
+  `load` is loadavg/cores; the node clamps it to 0..1 into the client's
+  ROSTER entry (what the dashboard's load gauges render). It is the
+  client's *idle* telemetry carrier (PONGs flow every keepalive interval
+  even with no attack running).
 - ERROR: `{"message": "...", "code": "..."}`.
 - GOODBYE: `{"reason": "shutdown"}` (graceful close).
 
@@ -227,8 +236,7 @@ wants to rebalance.
     random/spoofed source subnets).
   - `metrics.py`: per-attack collector feeding `MetricsSnapshot`
     (counters, gauges, `LatencyHistogram`). Push METRICS every ~2 s + final.
-  - `plugins/`: drop-in attack plugins (ship at least one, e.g. `minecraft`
-    ping/handshake, mirroring the classic MC surface). Loader scans the dir.
+  - `plugins/`: drop-in attack plugins. The loader scans the dir at boot.
 - Engine must expose: start(attack_spec) → runs → metrics; stop(attack_id);
   list active. Multiple concurrent attacks per client allowed.
 

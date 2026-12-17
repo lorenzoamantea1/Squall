@@ -31,7 +31,6 @@ ROLE_LEVELS = {"viewer": 0, "operator": 1, "admin": 2}
 ATTACK_METHODS = [
     "GET", "POST", "PUT", "DELETE", "HEAD", "H2", "WS", "SLOWLORIS",
     "SYN", "ACK", "FIN", "RST", "CONNECT", "UDP", "ICMP", "DNS",
-    "MCHANDSHAKE", "MCLOGIN", "MCPING",
     # CUSTOM is the engine's scapy crafting method; the dashboard reads this
     # list through /api/methods so shell and UI never drift apart.
     "CUSTOM",
@@ -69,6 +68,9 @@ Squall controller commands
   campaign clear [name]              drop run history (all, or one
                                      campaign)                     (admin)
   bench [url] [duration=10]          quick benchmark attack             (operator)
+  build [out-dir] [pyinstaller|nuitka|auto]
+                                     package the client into an
+                                     executable (dist, auto backend) (operator)
   metrics [attack_id]                latest metrics snapshot            (viewer)
   stopall                            stop every running attack           (operator)
   status                             one-line fleet status               (viewer)
@@ -90,6 +92,7 @@ _GATING = {
     "campaign": "viewer",
     "bench": "operator",
     "stopall": "operator",
+    "build": "operator",
     "status": "viewer",
     "metrics": "viewer",
     "trust": "viewer",
@@ -162,6 +165,7 @@ class CommandProcessor:
             "attack": self._cmd_attack,
             "campaign": self._cmd_campaign,
             "bench": self._cmd_bench,
+            "build": self._cmd_build,
             "metrics": self._cmd_metrics,
             "stopall": self._cmd_stopall,
             "status": self._cmd_status,
@@ -517,6 +521,22 @@ class CommandProcessor:
         if n:
             return f"stop-all: {n} attack(s) told to stop"
         return "(no running attacks)"
+
+    def _cmd_build(self, args: list[str]) -> str:
+        """Package the client into a standalone executable.
+
+        Usage: build [out-dir] [pyinstaller|nuitka|auto]
+        """
+        from controller.build import build_client, resolve_backend
+        out = "dist"
+        backend = "auto"
+        for arg in args:
+            if arg.lower() in ("pyinstaller", "nuitka", "auto"):
+                backend = arg.lower()
+            else:
+                out = arg
+        path = build_client(out, backend=backend)
+        return f"built {path} ({resolve_backend(backend)})"
 
     def _cmd_status(self, args: list[str]) -> str:
         """One-line fleet status: controller, nodes up, clients, attacks."""
