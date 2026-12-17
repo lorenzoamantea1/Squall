@@ -7,10 +7,17 @@ Parse + dispatch: ``connect``, ``topology``, ``clients``, ``nodes``,
 
 Role gating: ``viewer`` < ``operator`` < ``admin``. Each command declares its
 minimum role; the processor rejects below it.
+
+``help`` derives its listing from the handlers: the FIRST line of each
+docstring is the short description, everything below it is the detail
+``help <command>`` shows (the convention; the tests enforce it).
 """
 from __future__ import annotations
 
+import difflib
+import inspect
 import json
+import re
 import shlex
 import time
 from datetime import datetime
@@ -44,53 +51,6 @@ COMMAND_WORDS = (
     "status", "trust", "log", "role", "help", "quit",
 )
 
-HELP_TEXT = """\
-Squall controller commands
-  connect [host:port ...]            add node connections               (admin)
-  topology                           fleet topology overview            (viewer)
-  clients                            list clients                         (viewer)
-  nodes                              list nodes                         (viewer)
-  nodes mesh                         mesh gossip per node               (viewer)
-  attack start <client> <method> <url> [duration=30] [concurrency=100]
-                       # <client> may be "all" to fan out to every client
-             [rate=0]                start an attack (returns at once)   (operator)
-  attack stop <attack_id>            stop an attack                     (operator)
-  attack list                        list attacks                       (viewer)
-  attack clear                       drop finished attacks from the
-                                     ledger                        (operator)
-  campaign create <name> [--attacks "client method url [dur] [conc] [rate]";...]
-             [--schedule once|interval:N|cron:HH:MM]                    (admin)
-  campaign run <name>                fire a campaign now                (operator)
-  campaign list                      list campaigns                     (viewer)
-  campaign stop <name>               disable a campaign schedule        (admin)
-  campaign enable|disable <name>     re-arm / disarm the schedule        (admin)
-  campaign delete <name>             drop a campaign + its run history   (admin)
-  campaign clear [name]              drop run history (all, or one
-                                     campaign)                     (admin)
-  bench [url] [duration=10]          quick benchmark attack             (operator)
-  build [out-dir] [pyinstaller|nuitka|zipapp|auto] [--name=X] [--node HOST:PORT]
-                                     package the client into an executable
-                                     (default build/ + hostworker; --name
-                                     overrides; --node overrides the baked-in
-                                     default nodes — repeatable) (operator)
-  metrics [attack_id]                latest metrics snapshot            (viewer)
-  stopall                            stop every running attack           (operator)
-  stop <client>                      shut a client down — graceful exit,
-                                     it leaves the fleet until the next
-                                     startup/autostart                   (operator)
-  detach <client>                    client goes standalone: drops the node
-                                     connection, KEEPS RUNNING; its last
-                                     attack finishes, nothing tracked     (operator)
-  destroy <client>                   client disconnects and deletes itself:
-                                     data footprint (keys, trust, config,
-                                     log, pid) + its own executable       (admin)
-  status                             one-line fleet status               (viewer)
-  trust                              show pinned identities             (viewer)
-  log [n]                            last n log lines (default 20)      (viewer)
-  role                               show current role                  (viewer)
-  help [command]                     this help                          (viewer)
-  quit                               leave the controller                     (viewer)
-"""
 
 # Minimum role per command (campaign/attack/nodes subcommands refine it).
 _GATING = {
@@ -119,6 +79,42 @@ _CAMPAIGN_GATING = {"create": "admin", "stop": "admin",
                     "delete": "admin", "enable": "admin",
                     "disable": "admin", "run": "operator", "list": "viewer",
                     "clear": "admin"}
+#: attack subcommand gating — single source for the dispatcher AND the
+#: ``help <command>`` role line.
+_ATTACK_GATING = {"start": "operator", "stop": "operator",
+                  "clear": "operator", "list": "viewer"}
+
+
+# -- help formatting --------------------------------------------------------- #
+def _subcmd_roles(gating: dict, joiner: str = " — ") -> list[str]:
+    """``["list — viewer", ...]`` — subcommands grouped by role level."""
+    chunks = []
+    for role in ("viewer", "operator", "admin"):
+        subs = sorted(s for s, r in gating.items() if r == role)
+        if subs:
+            chunks.append(f"{'/'.join(subs)}{joiner}{role}")
+    return chunks
+
+
+def _gating_line(cmd: str) -> str:
+    """The role line for ``help <command>`` — per subcommand for the two
+    commands whose gate refines below the base role."""
+    gating = _ATTACK_GATING if cmd == "attack" else (
+        _CAMPAIGN_GATING if cmd == "campaign" else None)
+    if gating is None:
+        return f"role: {_GATING.get(cmd, '?')}"
+    return "roles: " + "; ".join(_subcmd_roles(gating))
+
+
+def _gating_footnote() -> str:
+    """The ``help`` table footnote: per-subcommand roles for attack and
+    campaign (their table rows carry a *)."""
+    out = ["  * subcommand roles:"]
+    for cmd, gating in (("attack", _ATTACK_GATING),
+                        ("campaign", _CAMPAIGN_GATING)):
+        out.append(f"    {cmd} — "
+                   + "; ".join(_subcmd_roles(gating, ": ")))
+    return "\n".join(out)
 
 
 # --------------------------------------------------------------------------- #
@@ -149,6 +145,26 @@ def table(rows: list[list[str]], headers: list[str]) -> str:
     out = [fmt(headers), fmt(["-" * w for w in widths])]
     out += [fmt(r) for r in rows]
     return "\n".join(out)
+
+
+def _rst_plain(text: str) -> str:
+    """Strip the little rst markup (``code``, :role:`target`) from
+    docstrings for shell output."""
+    text = re.sub(r"``([^`]+)``", r"\1", text)
+    text = re.sub(r":[a-z]+:`([^`]+)`", r"\1", text)
+    return text
+
+
+def _short_desc(handler) -> str:
+    """The one-line description for the ``help`` table: the FIRST line
+    of the handler's docstring, rst-stripped (the docstring convention:
+    first line = short description, the rest = ``help <command>``
+    detail)."""
+    doc = _rst_plain(inspect.getdoc(handler) or "")
+    for line in doc.splitlines():
+        if line.strip():
+            return line.strip()
+    return "?"
 
 
 # --------------------------------------------------------------------------- #
@@ -250,9 +266,13 @@ class CommandProcessor:
 
     # -- commands -------------------------------------------------------------- #
     def _cmd_connect(self, args: list[str]) -> str:
-        """Add node connections: connect [host:port ...] (the config
-        file's hosts by default — re-read from disk via the reload hook;
-        see :meth:`_fresh_config`); links self-heal from there."""
+        """Add node connections (config hosts by default).
+
+        Usage: connect [host:port ...] — no args → the config file's
+        hosts (controller.toml ``nodes``; re-read from disk via the
+        reload hook, see _fresh_config). Links self-heal: each address
+        reconnects with backoff on failure.
+        """
         addrs = args or node_hosts(self._fresh_config())
         if not addrs:
             return "error: no addresses given and none in config"
@@ -262,8 +282,11 @@ class CommandProcessor:
         return "\n".join(f"connecting to node {addr} …" for addr in addrs)
 
     def _cmd_topology(self, args: list[str]) -> str:
-        """Fleet topology: every node with its clients underneath, mesh
-        peers, and clients stranded on a down/unknown node."""
+        """Fleet topology: nodes, clients, mesh peers.
+
+        Every node with its clients underneath, mesh peers, and clients
+        stranded on a down/unknown node.
+        """
         topo = self.controller.topology()
         lines = [f"controller: {topo['controller_id']}"]
         clients_by_node: dict[str, list] = {}
@@ -300,8 +323,11 @@ class CommandProcessor:
         return table(rows, ["CLIENT", "NODE", "NODE ADDR", "CLIENT ADDR", "LOAD"])
 
     def _cmd_nodes(self, args: list[str]) -> str:
-        """List nodes (state, uptime, client count); ``nodes mesh`` shows
-        the mesh gossip each node reports."""
+        """List nodes; ``nodes mesh`` shows mesh gossip.
+
+        Node rows: id, address, state, uptime, client count. ``nodes
+        mesh``: the mesh peers each node reports + its load.
+        """
         if args and args[0].lower() == "mesh":
             topo = self.controller.topology()
             rows = [[m["node_id"], m["addr"],
@@ -316,17 +342,20 @@ class CommandProcessor:
         return table(rows, ["NODE", "ADDR", "STATE", "UP FOR", "CLIENTS"])
 
     def _cmd_attack(self, args: list[str]) -> str:
-        """Attacks: ``attack start <client|all> <method> <url>
-        [duration=30] [concurrency=100] [rate=0]`` (returns immediately —
-        watch ``attack list`` / the dashboard), ``attack stop <id>``,
-        ``attack list``, ``attack clear`` (drop finished ledger rows)."""
+        """Attack lifecycle: start | stop | list | clear.
+
+        Usage: ``attack start <client|all> <method> <url>
+        [duration=30] [concurrency=100] [rate=0]`` — returns at once
+        (watch ``attack list`` / the dashboard). ``attack stop <id>``
+        fans a stop out to every participant; ``attack list`` shows the
+        ledger; ``attack clear`` drops finished rows.
+        """
         if not args:
             return "usage: attack start <client|all> <method> <url> " \
                    "[duration=30] [concurrency=100] [rate=0] | stop <id> " \
                    "| list | clear"
         sub = args[0].lower()
-        err = self._require(
-            "operator" if sub in ("start", "stop", "clear") else "viewer")
+        err = self._require(_ATTACK_GATING.get(sub, "viewer"))
         if err:
             return err
         if sub == "start":
@@ -405,10 +434,14 @@ class CommandProcessor:
                             "STATUS", "AGE"])
 
     def _cmd_campaign(self, args: list[str]) -> str:
-        """Campaigns: ``create`` (plan + schedule), ``run`` (fire now),
-        ``list``, ``stop`` (disable), ``enable``/``disable`` (re-arm the
-        schedule), ``delete`` (drop plan + run history), ``clear`` (drop
-        run history, all or one campaign)."""
+        """Plan + schedule recurring attack campaigns.
+
+        ``create`` plans + schedules (``--attacks "client method url
+        [dur] [conc] [rate]";...``, ``--schedule once|interval:N|
+        cron:HH:MM``); ``run`` fires now; ``stop`` disables;
+        ``enable``/``disable`` re-arm; ``delete`` drops plan + run
+        history; ``clear`` drops run history (all or one campaign).
+        """
         if not args:
             return ("usage: campaign create|run|list|stop|enable|disable"
                     "|delete|clear …")
@@ -505,8 +538,12 @@ class CommandProcessor:
                             "PLAN", "LAST RUN", "NEXT RUN"])
 
     def _cmd_bench(self, args: list[str]) -> str:
-        """Quick benchmark attack: GET <url> for <duration>s on the first
-        client with 50 workers; prints the summary when it lands."""
+        """Quick benchmark attack on one client.
+
+        Usage: bench [url] [duration=10] — GET on the first connected
+        client with 50 workers; prints the summary when it lands
+        (sent/ok/err/p95 + approximate req/s).
+        """
         url = args[0] if args else "http://127.0.0.1:8000/"
         duration = int(args[1]) if len(args) > 1 else 10
         clients = self.controller.clients()
@@ -531,8 +568,11 @@ class CommandProcessor:
         return "\n".join(out)
 
     def _cmd_metrics(self, args: list[str]) -> str:
-        """Latest metrics snapshot: one attack's, or every attack's, with
-        rate + latency percentiles."""
+        """Latest metrics: rate + latency percentiles.
+
+        Usage: metrics [attack_id] — one attack's snapshot, or every
+        attack's (sent/ok/err, rps, p50/p95/p99).
+        """
         attack_id = args[0] if args else None
         data = self.controller.metrics(attack_id)
         if not data:
@@ -553,7 +593,10 @@ class CommandProcessor:
                             "OK", "ERR", "P50", "P95", "P99"])
 
     def _cmd_stopall(self, args: list[str]) -> str:
-        """Stop every running attack (one stop per participant)."""
+        """Stop every running attack.
+
+        One stop per participant.
+        """
         n = self.controller.stop_all()
         if n:
             return f"stop-all: {n} attack(s) told to stop"
@@ -561,21 +604,31 @@ class CommandProcessor:
 
     # -- per-client lifecycle ---------------------------------------------------- #
     def _cmd_stop_client(self, args: list[str]) -> str:
-        """Shut one client down: graceful exit (GOODBYE) — it leaves the
-        fleet until the next startup/autostart."""
+        """Shut one client down (graceful exit).
+
+        Usage: stop <client_id> — GOODBYE; it leaves the fleet until the
+        next startup/autostart.
+        """
         return self._client_action(args, "stop", "shutdown")
 
     def _cmd_detach_client(self, args: list[str]) -> str:
-        """Detach one client: it drops the node/controller connection and
-        KEEPS RUNNING standalone — its last attack continues to completion,
-        nothing is tracked. Ends only with the machine (kill or reboot;
-        reboot + autostart re-registers it)."""
+        """Detach one client (it keeps running standalone).
+
+        Usage: detach <client_id> — drops the node/controller
+        connection; its last attack continues to completion, nothing is
+        tracked. Ends only with the machine (kill or reboot; reboot +
+        autostart re-registers it).
+        """
         return self._client_action(args, "detach", "detach")
 
     def _cmd_destroy_client(self, args: list[str]) -> str:
-        """Destroy one client: disconnect + delete itself — data footprint
-        (keys, trust, config, log, pid) and, for packaged builds, its own
-        executable. The next run regenerates a fresh identity."""
+        """Destroy one client (footprint + its own executable).
+
+        Usage: destroy <client_id> — disconnect + delete itself: data
+        footprint (keys, trust, config, log, pid) and, for packaged
+        builds, the executable. The next run regenerates a fresh
+        identity.
+        """
         return self._client_action(args, "destroy", "destroy")
 
     def _client_action(self, args: list[str], word: str, kind: str) -> str:
@@ -638,7 +691,10 @@ class CommandProcessor:
         return f"built {path} ({resolve_backend(backend)})"
 
     def _cmd_status(self, args: list[str]) -> str:
-        """One-line fleet status: controller, nodes up, clients, attacks."""
+        """One-line fleet status.
+
+        Controller, nodes up, clients, running attacks.
+        """
         s = self.controller.summary()
         running = sum(1 for a in self.controller.attacks()
                       if a.get("status") == "running")
@@ -647,7 +703,10 @@ class CommandProcessor:
                 f"{s['clients']} client(s) · {running} attack(s) running")
 
     def _cmd_trust(self, args: list[str]) -> str:
-        """Pinned TOFU identities: key, role, address, first/last seen."""
+        """Pinned TOFU identities.
+
+        Key, role, address, first/last seen.
+        """
         dump = self.trust.dump()
         pins = dump.get("pins", {})
         if not pins:
@@ -661,7 +720,10 @@ class CommandProcessor:
                             "LAST SEEN"])
 
     def _cmd_log(self, args: list[str]) -> str:
-        """Show the last <n> controller journal lines (default 20)."""
+        """Show recent controller journal lines.
+
+        Usage: log [n] — the last n lines (default 20).
+        """
         last = int(args[0]) if args else 20
         entries = self.controller.log_ring(last)
         return "\n".join(
@@ -669,7 +731,11 @@ class CommandProcessor:
         ) or "(log ring empty)"
 
     def _cmd_role(self, args: list[str]) -> str:
-        """Show the current operator role and configured operator users."""
+        """Show the current role + configured operators.
+
+        The operator list comes from controller.toml ``[operators]
+        users``.
+        """
         users = (self.config.get("operators", {}) or {}).get("users", {}) or {}
         lines = [f"current role: {self.role} "
                  f"(viewer < operator < admin)"]
@@ -679,18 +745,61 @@ class CommandProcessor:
         return "\n".join(lines)
 
     def _cmd_help(self, args: list[str]) -> str:
-        """This help; ``help <command>`` for one command's description."""
-        if args:
-            cmd = args[0].lower()
-            handler = self._handlers.get(cmd)
-            if handler is None:
-                return f"no help for {cmd!r}"
-            doc = (handler.__doc__ or "").strip()
-            return f"{cmd}: {doc}" if doc else f"{cmd}: (no description)"
-        return HELP_TEXT
+        """This help — help <command> for details.
+
+        ``help`` lists every command with its one-line description (the
+        first line of the handler's docstring) and its minimum role.
+        ``help <command>`` shows that command's full description plus
+        the role gating (per subcommand for attack/campaign).
+        """
+        if not args:
+            return self._commands_table()
+        cmd = args[0].lower()
+        handler = self._handlers.get(cmd)
+        if handler is None:
+            guess = difflib.get_close_matches(cmd, COMMAND_WORDS, n=1)
+            hint = f" — did you mean {guess[0]!r}?" if guess else ""
+            return f"no help for {cmd!r}{hint} ('help' lists everything)"
+        doc = _rst_plain(inspect.getdoc(handler) or "")
+        lines = [l.strip() for l in doc.splitlines() if l.strip()]
+        short = lines[0] if lines else "(no description)"
+        out = [f"{cmd} — {short}"]
+        if lines[1:]:
+            out.append("")
+            out += [f"  {l}" for l in lines[1:]]
+        out.append("")
+        out.append(f"  {_gating_line(cmd)}")
+        return "\n".join(out)
+
+    def _commands_table(self) -> str:
+        """The ``help`` listing: every command word, its one-line
+        description (the handler docstring's first line), and the
+        minimum role. attack/campaign carry a * — subcommand roles vary
+        (footnoted below)."""
+        rows = []
+        for word in COMMAND_WORDS:
+            handler = self._handlers.get(word)
+            short = _short_desc(handler) if handler is not None else "?"
+            role = _GATING.get(word, "?")
+            if word in ("attack", "campaign"):
+                role += "*"
+            rows.append((word, short, role))
+        w = max(len(r[0]) for r in rows) + 2
+        d = max(len(r[1]) for r in rows) + 2
+        out = ["Squall controller commands — help <command> for details",
+               "minimum role per command (viewer < operator < admin)",
+               ""]
+        out += [f"  {word:<{w}}{short:<{d}}{role}"
+                for word, short, role in rows]
+        out.append("")
+        out.append(_gating_footnote())
+        return "\n".join(out)
 
     def _cmd_quit(self, args: list[str]) -> str:
-        """Leave the controller (in --both mode this also stops uvicorn)."""
+        """Leave the controller.
+
+        In --both mode this also stops uvicorn.
+        """
         self.quit_requested = True
         if self.on_quit is not None:
             self.on_quit()

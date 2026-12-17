@@ -310,7 +310,10 @@ wants to rebalance.
   `metrics`, `stopall`, `status`,
   `trust`, `log`, `role`, `help`, `quit`. **Roles** (not root/non-root):
   `viewer` < `operator` < `admin` (gated per command; default role from
-  `controller.toml`, override `--role`).
+  `controller.toml`, override `--role`). `help` lists every command with
+  its one-line description + minimum role; `help <command>` shows the
+  full description — the listing derives from the handlers' docstrings
+  (first line = short description, the rest = the detail).
 - `api.py`: **FastAPI + uvicorn** dashboard — `GET /` (serves `controller/web/`),
   `GET /events` (SSE: topology + metrics deltas + log lines),
   `GET /api/topology|clients|nodes|methods|attacks|campaigns|runs|logs|rollups`,
