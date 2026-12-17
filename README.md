@@ -131,13 +131,17 @@ backends ship (the zipapp stage copies it with the `client/` tree;
 pyinstaller/nuitka trace the import from `client/main.py`). The packaged
 client therefore joins the fleet's nodes out of the box — no `--node`, no
 config — trying them in order and failing over to the next candidate on a
-connect error. An empty node list falls back to `127.0.0.1:547` and the
+connect error. An empty node list bakes `BUILD_NODES = []` — the client
+resolves `client.toml` / its own default (`127.0.0.1:547`) — and the
 build says so; `--node HOST:PORT` overrides the baked list for one build.
-A `client.toml` `[node] hosts = [...]` (multi) or `[node] host/port`
-(single) and a `--node` on the client command line always win over the
-baked-in defaults. Source-tree runs pick the nodes up too once a build
-happened in the checkout — the generated file is gitignored; delete it to
-reset to the plain default.
+The shell's `build` (like `connect`) re-reads `controller.toml` from
+disk — edit it while the controller runs and the next build bakes the new
+nodes (the controller's own startup node links keep the startup config —
+no restart semantics). A `client.toml` `[node] hosts = [...]` (multi) or
+`[node] host/port` (single) and a `--node` on the client command line
+always win over the baked-in defaults. Source-tree runs pick the nodes up
+too once a build happened in the checkout — the generated file is
+gitignored; delete it to reset to the plain default.
 
 ### Running the client in the background
 

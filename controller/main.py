@@ -151,6 +151,11 @@ def main(argv=None) -> int:
     processor = CommandProcessor(
         controller, store, campaigns, cfg, trust,
         role=role, logger=logger,
+        # The shell's connect/build re-read the config file: the operator
+        # may have edited controller.toml while the controller was running
+        # (the startup snapshot above stays for everything else — the
+        # Controller's own node links keep it too, no restart semantics).
+        reload_config=lambda: load_config(CONFIG_PATH, DEFAULTS),
     )
     shell = Shell(processor, logger=logger)
 

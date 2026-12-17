@@ -17,8 +17,10 @@ its default connection target: the caller passes ``node_hosts(cfg)`` (or a
 every build, shipped by all three backends (the zipapp stage copies it with
 the ``client/`` tree; pyinstaller/nuitka trace the import from
 ``client/main.py``). The built client tries the candidates in order with
-failover; an empty list falls back to the classic ``127.0.0.1:547`` default
-and the build says so.
+failover; an empty list writes ``BUILD_NODES = []`` — the client's own
+layers resolve the target (client.toml, else its ``127.0.0.1:547``
+default), and the build says so. The build owns no "no information"
+value of its own.
 
 PyInstaller (onefile) is preferred and produces a true binary —
 ``build/hostworker`` (+ the hidden attribute on Windows). When PyInstaller
@@ -58,8 +60,6 @@ BACKENDS = ("auto", "pyinstaller", "nuitka", "zipapp")
 
 _IS_WINDOWS = os.name == "nt"
 
-#: The pre-feature client default — what an empty/absent node list bakes.
-DEFAULT_BUILD_NODE = "127.0.0.1:547"
 #: The generated defaults module (a build artifact: gitignored, rewritten
 # every build — never hand-edit, never commit).
 BUILD_DEFAULTS_PATH = ROOT / "client" / "_build_defaults.py"
@@ -165,29 +165,33 @@ default.
 #: Ordered candidate nodes (host:port) — the built client tries them in
 #: order, failing over to the next on a connect error (client/main.py
 #: ``_node_candidates``).
+#: Empty → the client resolves client.toml / its own default
+#: (127.0.0.1:547).
 BUILD_NODES = {nodes}
 """
 
 
 def _write_build_defaults(nodes) -> tuple[list[str], bool]:
-    """Write ``client/_build_defaults.py`` with the effective node list.
+    """Write ``client/_build_defaults.py`` with the node list — ALWAYS
+    (no stale-file case).
 
     *nodes* are the controller's configured addresses (host:port strings);
-    blanks/duplicates are dropped. An empty or ``None`` list bakes the
-    classic ``127.0.0.1:547`` default instead. Returns
-    ``(effective_list, had_nodes)`` — the caller reports which happened.
+    blanks/duplicates are dropped. An empty or ``None`` list writes
+    ``BUILD_NODES = []``: the build owns no "no information" value — the
+    client's own layers resolve the target (client.toml, else its
+    DEFAULTS ``127.0.0.1:547``). Returns ``(cleaned_list, had_nodes)`` —
+    the caller reports which happened.
     """
     cleaned: list[str] = []
     for raw in nodes or []:
         entry = str(raw).strip()
         if entry and entry not in cleaned:
             cleaned.append(entry)
-    effective = cleaned or [DEFAULT_BUILD_NODE]
     BUILD_DEFAULTS_PATH.write_text(
-        _BUILD_DEFAULTS_TEMPLATE.format(nodes=repr(effective)),
+        _BUILD_DEFAULTS_TEMPLATE.format(nodes=repr(cleaned)),
         encoding="utf-8",
     )
-    return effective, bool(cleaned)
+    return cleaned, bool(cleaned)
 
 
 def build_client(out_dir: Union[str, pathlib.Path] = "build",
@@ -202,8 +206,9 @@ def build_client(out_dir: Union[str, pathlib.Path] = "build",
     runtime, see ``client/daemon.py``).
     ``nodes`` are the node addresses (host:port) baked into the client as
     its default connection target — the callers pass the controller's
-    configured ``node_hosts(cfg)``. An empty/absent list bakes
-    ``127.0.0.1:547`` (the build says so).
+    configured ``node_hosts(cfg)``. An empty/absent list writes
+    ``BUILD_NODES = []``: the client falls back to client.toml / its own
+    default (the build says so).
     """
     out = pathlib.Path(out_dir)
     if not out.is_absolute():
@@ -218,9 +223,9 @@ def build_client(out_dir: Union[str, pathlib.Path] = "build",
         _say(f"node defaults baked into the client: "
              f"{', '.join(effective)}")
     else:
-        _say(f"no nodes configured — the built client defaults to "
-             f"{DEFAULT_BUILD_NODE} "
-             f"(build … --node HOST:PORT to override)")
+        _say("no nodes configured — the built client falls back to "
+             "client.toml / its own default (127.0.0.1:547); "
+             "build … --node HOST:PORT to bake a list")
     chosen = resolve_backend(backend)
     _say(f"backend: {chosen} — artifact '{name}'")
     # A running artifact (autostart service, background client) holds the

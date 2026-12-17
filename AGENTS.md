@@ -71,7 +71,8 @@ Every build bakes the controller's configured nodes (or the `--node`
 override) into the client as its default connection target — the generated,
 gitignored `client/_build_defaults.py`, shipped by all three backends; the
 client tries them in order with failover, and `client.toml` / `--node`
-always win (empty list → `127.0.0.1:547`).
+always win (an empty list leaves `127.0.0.1:547` — the client's own
+default — to resolve).
 
 ## Protocol (in `core/`)
 

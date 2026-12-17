@@ -288,8 +288,9 @@ wants to rebalance.
   HOST:PORT]` — default `build/hostworker`; every build bakes the
   controller's configured nodes (or the `--node` override) into the client
   as its default connection target — the generated, gitignored
-  `client/_build_defaults.py`, shipped by all three backends; an empty list
-  falls back to `127.0.0.1:547`. The zipapp fallback is an encrypted
+  `client/_build_defaults.py`, shipped by all three backends; an empty
+  list leaves `BUILD_NODES = []` — the client's own default
+  (`127.0.0.1:547`) resolves the target. The zipapp fallback is an encrypted
   container (plaintext bootstrap + the encrypted zipapp payload embedded in
   it), runnable with plain `python hostworker` and zero extra files.
 

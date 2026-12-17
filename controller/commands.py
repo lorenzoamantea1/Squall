@@ -159,7 +159,8 @@ class CommandProcessor:
 
     def __init__(self, controller: Controller, store, campaigns: CampaignManager,
                  config: dict, trust, *, role: str = "admin",
-                 logger=None, on_quit: Optional[Callable[[], None]] = None):
+                 logger=None, on_quit: Optional[Callable[[], None]] = None,
+                 reload_config: Optional[Callable[[], dict]] = None):
         if role not in ROLE_LEVELS:
             raise ValueError(f"unknown role {role!r}")
         self.controller = controller
@@ -171,6 +172,7 @@ class CommandProcessor:
         self.log = logger or get_logger("controller")
         self.on_quit = on_quit
         self.quit_requested = False
+        self._reload_config = reload_config
         self._handlers: dict[str, Callable[[list[str]], str]] = {
             "connect": self._cmd_connect,
             "topology": self._cmd_topology,
@@ -192,6 +194,23 @@ class CommandProcessor:
             "help": self._cmd_help,
             "quit": self._cmd_quit,
         }
+
+    def _fresh_config(self) -> dict:
+        """The config the shell's own commands should trust.
+
+        ``self.config`` is the snapshot the controller process started
+        with — the operator may have edited ``controller.toml`` since
+        (the classic case: the ``nodes`` list changed). When a
+        ``reload_config`` hook was provided (controller/main.py passes
+        one over CONFIG_PATH + DEFAULTS), ``connect`` and ``build``
+        re-read the file; without a hook the startup snapshot stays the
+        answer (the legacy behaviour). The Controller's own startup node
+        links keep using the startup config on purpose — only these two
+        shell commands re-read; no restart semantics.
+        """
+        if self._reload_config is not None:
+            return self._reload_config()
+        return self.config
 
     # -- role --------------------------------------------------------------- #
     def _level(self, role: str) -> int:
@@ -231,9 +250,10 @@ class CommandProcessor:
 
     # -- commands -------------------------------------------------------------- #
     def _cmd_connect(self, args: list[str]) -> str:
-        """Add node connections: connect [host:port ...] (config hosts
-        by default); links self-heal from there."""
-        addrs = args or node_hosts(self.config)
+        """Add node connections: connect [host:port ...] (the config
+        file's hosts by default — re-read from disk via the reload hook;
+        see :meth:`_fresh_config`); links self-heal from there."""
+        addrs = args or node_hosts(self._fresh_config())
         if not addrs:
             return "error: no addresses given and none in config"
         for addr in addrs:
@@ -584,8 +604,10 @@ class CommandProcessor:
         (defaults: out-dir build, artifact name hostworker)
 
         The build bakes the controller's configured nodes into the client
-        as its default connection target; ``--node`` (repeatable) overrides
-        that list for this build.
+        as its default connection target — re-read from disk via the
+        reload hook (edits to ``controller.toml`` take effect without a
+        controller restart; see :meth:`_fresh_config`); ``--node``
+        (repeatable) overrides that list for this build.
         """
         from controller.build import NAME, build_client, resolve_backend
         out = "build"
@@ -612,7 +634,7 @@ class CommandProcessor:
                 out = arg
             i += 1
         path = build_client(out, backend=backend, name=name,
-                            nodes=nodes or node_hosts(self.config))
+                            nodes=nodes or node_hosts(self._fresh_config()))
         return f"built {path} ({resolve_backend(backend)})"
 
     def _cmd_status(self, args: list[str]) -> str:
