@@ -8,17 +8,16 @@ modern crypto, a rebuilt adaptive flood engine, an operator shell, and a live
 web dashboard.
 
 ```
-                  roster / commands / metrics
-  ┌──────────────┐                    ┌──────────────┐
-  │  controller  │◄──────────────────►│     node     │◄─┐
-  │  shell + ui  │                    │  mesh relay  │  │ mesh gossip
-  └──────────────┘                    └──────────────┘  │ (N nodes)
-                                             │
-                              serves clients ▼
-                            ┌──────────────┐  ┌──────────────┐
-                            │    client    │  │    client    │  …
-                            │ flood engine │  │ flood engine │
-                            └──────────────┘  └──────────────┘
+  ┌──────────────┐                       ┌──────────────┐              ┌──────────────┐
+  │  controller  │────── commands ──────►│     node     │◄────────────►│     node     │  …
+  │  shell + ui  │◄─── roster / metrics ─│  mesh relay  │  mesh gossip │  mesh relay  │
+  └──────────────┘                       └──────────────┘              └──────────────┘
+                                 serves clients │
+                                                ▼
+                                         ┌──────────────┐ ┌──────────────┐
+                                         │    client    │  │    client    │  …
+                                         │ flood engine │  │ flood engine │
+                                         └──────────────┘  └──────────────┘
 ```
 
 > **Status:** every component is independently runnable. See
